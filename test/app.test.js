@@ -309,12 +309,14 @@ test('prompts 在未确认前分两步（先出猜测选项，再提出需求）
     aiReply: '我给你做一套全新的五步流程框架文档！',
     aiSource: 'ChatGPT'
   });
+  assert.match(auditPrompt, /productVersions/);
+  assert.match(auditPrompt, /recommendedVersionId/);
   assert.match(auditPrompt, /recommendedOptionId/);
   assert.match(auditPrompt, /keyIssues/);
   assert.match(auditPrompt, /suggestionBreakdowns/);
   assert.match(auditPrompt, /必须只有 1 项/);
-  assert.match(auditPrompt, /用户刚刚点选了：备选：折叠抽屉版 — 首改项旁带抽屉按钮/);
-  assert.match(auditPrompt, /禁止抠字眼/);
+  assert.match(auditPrompt, /用户参考过的版本：备选：折叠抽屉版 — 首改项旁带抽屉按钮/);
+  assert.match(auditPrompt, /严禁抠字眼/);
   assert.match(auditPrompt, /严禁把“不读文件”/);
 
   // 兼容旧版 2 卡预览数据（aiVersion / userVersion）
@@ -342,6 +344,7 @@ test('prompts 在未确认前分两步（先出猜测选项，再提出需求）
       promptSent: '帮我选先改哪条',
       aiReply: '给你五步流程框架',
       result: {
+        recommendedVersionId: 'ver_user',
         keyIssues: [
           {
             issue: '五步流程框架',
@@ -352,10 +355,21 @@ test('prompts 在未确认前分两步（先出猜测选项，再提出需求）
       }
     },
     selectedOptions: [{ id: 'opt_1', title: '按妥协后新需求直接挑 2 条' }],
+    chosenVersion: {
+      id: 'ver_alt_1',
+      sourceType: 'alternative',
+      badgeLabel: '折叠详情版',
+      headline: '先看一条，其余点开看',
+      whatItLooksLike: '开头只摆第一条，其他进详情抽屉',
+      keyDifference: '首屏最干净'
+    },
     customRequirement: '只要大白话'
   });
   assert.match(replyPrompt, /妥协后的新需求：先选出前 2 条高风险问题/);
   assert.match(replyPrompt, /五步流程框架/);
+  assert.match(replyPrompt, /用户最终点选的产品样子（必须以此为准）/);
+  assert.match(replyPrompt, /折叠详情版 — 先看一条，其余点开看/);
+  assert.match(replyPrompt, /用户没有选默认首推，而是改选了上面这版产品样子/);
 
   const legacyReplyPrompt = buildReplyCommandPrompt({
     task: { anchor: { realGoal: '旧需求', doneCriteria: '', hardBoundaries: [] } },
@@ -401,23 +415,47 @@ test('prompts 在未确认前分两步（先出猜测选项，再提出需求）
         doneCriteria: '保留因果',
         hardBoundaries: ['不删纠偏']
       },
-      latestPreview: {
-        result: {
-          productVersions: [
-            { id: 'ver_ai', sourceType: 'ai', badgeLabel: 'AI 主推', headline: '对面版', whatItLooksLike: '只给总结不留依据', keyDifference: '短但缺依据' },
-            { id: 'ver_user', sourceType: 'user', badgeLabel: '按你需要', headline: '你的版', whatItLooksLike: '每条纠偏都留依据', keyDifference: '可追溯' }
-          ]
+      audits: [
+        {
+          aiSource: 'ChatGPT',
+          aiReply: '给你总结',
+          result: {
+            oneLineConclusion: '按你的版做',
+            recommendedVersionId: 'ver_user',
+            productVersions: [
+              { id: 'ver_ai', sourceType: 'ai', badgeLabel: 'AI 主推', headline: '对面版', whatItLooksLike: '只给总结不留依据', keyDifference: '短但缺依据' },
+              { id: 'ver_user', sourceType: 'user', badgeLabel: '按你需要', headline: '你的版', whatItLooksLike: '每条纠偏都留依据', keyDifference: '可追溯' }
+            ],
+            decisionOptions: [{ id: 'opt_1', title: '保留依据' }]
+          }
         }
-      },
+      ],
       chatMessages: [{ userMessage: '先看哪段', assistantReply: '先看 T75' }]
     },
     message: '接下来怎么改'
   });
   assert.match(chatPrompt, /讲短故事线/);
-  assert.match(chatPrompt, /第 1 步各版本产品样子对比/);
+  assert.match(chatPrompt, /各版本产品样子对比/);
   assert.match(chatPrompt, /每条纠偏都留依据/);
+  assert.match(chatPrompt, /用户选了：按你需要 — 你的版/);
   assert.match(chatPrompt, /先看 T75/);
   assert.match(chatPrompt, /接下来怎么改/);
+
+  const legacyChatPrompt = buildTaskChatPrompt({
+    task: {
+      title: '旧版兼容聊天',
+      anchorConfirmed: false,
+      anchor: { realGoal: '旧版产品样子也能带入对话', doneCriteria: '', hardBoundaries: [] },
+      latestPreview: {
+        result: {
+          aiVersion: { headline: '旧AI版', whatItLooksLike: '旧AI描述', keyDifference: 'A' },
+          userVersion: { headline: '旧用户版', whatItLooksLike: '旧用户描述', keyDifference: 'B' }
+        }
+      }
+    },
+    message: '看旧版'
+  });
+  assert.match(legacyChatPrompt, /旧用户描述/);
 });
 
 test('fileContext 正确识别中文路径、读取目录并严格跳过敏感病历文件', () => {
@@ -449,7 +487,7 @@ test('fileContext 正确识别中文路径、读取目录并严格跳过敏感�
   }
 });
 
-test('HTTP API v2.1：无需前置问卷即可对比多版产品样子（含其他方案） -> 选定第 3 版拆解出唯一首推 -> 生成回复与沟通细节', async () => {
+test('HTTP API v2.1：一步一次出齐多版产品样子（含默认首推） -> 可直接改选其他版写回复 -> 沟通细节', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-api-'));
   let server;
   try {
@@ -529,6 +567,33 @@ test('HTTP API v2.1：无需前置问卷即可对比多版产品样子（含其�
           durationMs: 310,
           data: {
             taskTitle: '周报先改哪一条',
+            recommendedVersionId: 'ver_user',
+            productVersions: [
+              {
+                id: 'ver_ai',
+                sourceType: 'ai',
+                badgeLabel: 'AI 主推做法',
+                headline: '把风险收进折叠区',
+                whatItLooksLike: '打开只看一条先改建议，所有风险和原因都折叠在下面按钮里。',
+                keyDifference: '赶时间不展开就看不见换项风险'
+              },
+              {
+                id: 'ver_user',
+                sourceType: 'user',
+                badgeLabel: '按你的需要',
+                headline: '重要风险留在首改项旁边',
+                whatItLooksLike: '打开第一眼看到先改哪一条，旁边直接写明会换项的重要风险。',
+                keyDifference: '重要风险直接露在外面，不用再点开找'
+              },
+              {
+                id: 'ver_alt_1',
+                sourceType: 'alternative',
+                badgeLabel: '备选：高危常显+细节折叠',
+                headline: '高风险外露、其余折进抽屉',
+                whatItLooksLike: '开头摆出唯一首改项和 1 条会改变顺序的高危风险，其他背景与例子折叠进抽屉。',
+                keyDifference: '既保证首屏极简，又不会看漏换项警告'
+              }
+            ],
             verdict: 'mixed',
             verdictLabel: '可保留主结构，按你要的样子改',
             oneLineConclusion: '按你选的「重要风险留在首改项旁边」直接让对面改出一版即可。',
@@ -619,14 +684,14 @@ test('HTTP API v2.1：无需前置问卷即可对比多版产品样子（含其�
     const quickData = await quickRes.json();
     assert.match(quickData.round.result.promptForAi, /挑出最急的一条/);
 
-    // 2. 第 1 步：新建任务直接对比多版产品样子（含备选方案）
+    // 2. 一步一次出齐多版产品样子与唯一首推（无需先调 /preview）
     const { task: task2 } = await fetch(`${baseUrl}/api/tasks`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({})
     }).then((r) => r.json());
 
-    const previewRes = await fetch(`${baseUrl}/api/tasks/${task2.id}/preview`, {
+    const auditRes = await fetch(`${baseUrl}/api/tasks/${task2.id}/audit`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -635,42 +700,30 @@ test('HTTP API v2.1：无需前置问卷即可对比多版产品样子（含其�
         roughGoal: '第一眼就知道先改哪一条，重要风险别藏起来'
       })
     });
-    assert.equal(previewRes.status, 200);
-    const previewData = await previewRes.json();
-    assert.equal(previewData.task.title, '周报先改哪一条');
-    assert.equal(previewData.preview.result.productVersions.length, 3);
-    assert.equal(previewData.preview.result.productVersions[2].id, 'ver_alt_1');
-
-    // 3. 第 2 步：选定第 3 个备选方案拆解并给出唯一首推（可不重传 aiReply，直接复用 preview）
-    const chosenAlt = previewData.preview.result.productVersions[2];
-    const auditRes = await fetch(`${baseUrl}/api/tasks/${task2.id}/audit`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        chosenSide: chosenAlt.sourceType,
-        chosenVersion: chosenAlt
-      })
-    });
     assert.equal(auditRes.status, 200);
     const auditData = await auditRes.json();
-    assert.equal(auditData.audit.chosenSide, 'alternative');
-    assert.equal(auditData.audit.chosenVersion.id, 'ver_alt_1');
+    assert.equal(auditData.task.title, '周报先改哪一条');
+    assert.equal(auditData.audit.result.productVersions.length, 3);
+    assert.equal(auditData.audit.result.recommendedVersionId, 'ver_user');
     assert.equal(auditData.audit.result.decisionOptions.length, 1);
     assert.equal(auditData.audit.result.recommendedOptionId, 'opt_1');
 
-    // 4. 第 3 步：直接按唯一首推生成发给对方 AI 的话
+    // 3. 用户改选第 3 张备选卡片直接生成发给对方 AI 的话
+    const switchedVersion = auditData.audit.result.productVersions[2];
     const replyRes = await fetch(
       `${baseUrl}/api/tasks/${task2.id}/audits/${auditData.audit.id}/reply`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          selectedOptions: [auditData.audit.result.decisionOptions[0]]
+          selectedOptions: [auditData.audit.result.decisionOptions[0]],
+          chosenVersion: switchedVersion
         })
       }
     );
     assert.equal(replyRes.status, 200);
     const replyData = await replyRes.json();
+    assert.equal(replyData.reply.chosenVersion.id, 'ver_alt_1');
     assert.match(replyData.reply.result.replyToAi, /重要风险直接写在旁边/);
 
     // 5. 下方直接沟通细节

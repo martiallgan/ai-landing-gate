@@ -454,6 +454,7 @@ export function createStore({ dataDir, codexDefaults = {} }) {
    */
   function appendAuditReply(taskId, auditId, {
     selectedOptions = [],
+    chosenVersion = null,
     customRequirement = '',
     updatedAnchor = null,
     filesRead = [],
@@ -480,6 +481,7 @@ export function createStore({ dataDir, codexDefaults = {} }) {
       createdAt: timestamp,
       durationMs: Number.isFinite(durationMs) ? durationMs : 0,
       selectedOptions: Array.isArray(selectedOptions) ? selectedOptions : [],
+      chosenVersion: chosenVersion && typeof chosenVersion === 'object' ? chosenVersion : null,
       customRequirement: typeof customRequirement === 'string' ? customRequirement : '',
       confirmedAnchor: nextAnchor,
       filesRead: Array.isArray(filesRead) ? filesRead : [],

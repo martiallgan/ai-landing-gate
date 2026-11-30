@@ -367,8 +367,51 @@ function normalizePreviewVersions(pr) {
   return legacy;
 }
 
+function renderVersionCardsHtml(versions, selectedId, recommendedId = null) {
+  return versions
+    .map((v) => {
+      const isSel = selectedId === v.id;
+      const isRec = Boolean(recommendedId && recommendedId === v.id);
+      const sideClass = v.sourceType === 'user'
+        ? 'is-user-side'
+        : v.sourceType === 'alternative'
+          ? 'is-alt-side'
+          : '';
+      const kindClass = v.sourceType === 'user'
+        ? 'kind-user'
+        : v.sourceType === 'alternative'
+          ? 'kind-alt'
+          : 'kind-ai';
+      const diffTitle = v.sourceType === 'user' ? '守住了什么：' : '关键区别：';
+      const recChip = isRec ? '<span class="version-rec-chip">工具首推</span>' : '';
+      return `
+        <button type="button" class="product-picture-card ${sideClass} ${isSel ? 'selected' : ''}" data-version-id="${escapeHtml(v.id)}" aria-pressed="${isSel ? 'true' : 'false'}">
+          <div class="product-card-top">
+            <span class="product-card-badges">
+              <span class="product-card-kind ${kindClass}">${escapeHtml(v.badgeLabel)}</span>
+              ${recChip}
+            </span>
+            <span class="product-card-pick">${isSel ? '✓ 已选' : '点选这版'}</span>
+          </div>
+          <div class="product-card-headline">${escapeHtml(v.headline)}</div>
+          <div class="product-card-body">${escapeHtml(v.whatItLooksLike)}</div>
+          <div class="product-card-diff"><strong>${diffTitle}</strong>${escapeHtml(v.keyDifference)}</div>
+        </button>
+      `;
+    })
+    .join('');
+}
+
 function renderPreviewArea(task) {
   const area = el('preview-result-area');
+  const audits = Array.isArray(task.audits) ? task.audits : [];
+  // 已有完整分析结果时由统一的 #audit-result-area 展示产品样子与首推，不重复占屏
+  if (audits.length > 0) {
+    area.classList.add('hidden');
+    area.innerHTML = '';
+    return;
+  }
+
   const preview = task.latestPreview;
   if (!preview || !preview.result) {
     area.classList.add('hidden');
@@ -383,61 +426,23 @@ function renderPreviewArea(task) {
     return;
   }
 
-  // 若当前 preview 已切走，重置 selectedPreviewVersionId；若最新的 audit 就是基于当前 preview 生成且尚未手动切换，回显上次选择
   if (state.selectedPreviewId !== preview.id) {
     state.selectedPreviewId = preview.id;
-    const audits = Array.isArray(task.audits) ? task.audits : [];
-    const latestAudit = audits.length > 0 ? audits[audits.length - 1] : null;
-    if (latestAudit && latestAudit.aiReply === preview.aiReply) {
-      const matched = latestAudit.chosenVersion?.id
-        ? versions.find((v) => v.id === latestAudit.chosenVersion.id)
-        : versions.find((v) => v.sourceType === latestAudit.chosenSide);
-      state.selectedPreviewVersionId = matched ? matched.id : null;
-    } else {
-      state.selectedPreviewVersionId = null;
-    }
+    state.selectedPreviewVersionId = versions.find((v) => v.sourceType === 'user')?.id || versions[0]?.id || null;
   }
 
-  const cardsHtml = versions
-    .map((v) => {
-      const isSel = state.selectedPreviewVersionId === v.id;
-      const sideClass = v.sourceType === 'user'
-        ? 'is-user-side'
-        : v.sourceType === 'alternative'
-          ? 'is-alt-side'
-          : '';
-      const kindClass = v.sourceType === 'user'
-        ? 'kind-user'
-        : v.sourceType === 'alternative'
-          ? 'kind-alt'
-          : 'kind-ai';
-      const diffTitle = v.sourceType === 'user' ? '守住了什么：' : '关键区别：';
-      return `
-        <button type="button" class="product-picture-card ${sideClass} ${isSel ? 'selected' : ''}" data-version-id="${escapeHtml(v.id)}" aria-pressed="${isSel ? 'true' : 'false'}">
-          <div class="product-card-top">
-            <span class="product-card-kind ${kindClass}">${escapeHtml(v.badgeLabel)}</span>
-            <span class="product-card-pick">${isSel ? '✓ 已选' : '点选这版'}</span>
-          </div>
-          <div class="product-card-headline">${escapeHtml(v.headline)}</div>
-          <div class="product-card-body">${escapeHtml(v.whatItLooksLike)}</div>
-          <div class="product-card-diff"><strong>${diffTitle}</strong>${escapeHtml(v.keyDifference)}</div>
-        </button>
-      `;
-    })
-    .join('');
-
+  const cardsHtml = renderVersionCardsHtml(versions, state.selectedPreviewVersionId, null);
   area.innerHTML = `
     <div class="block-card preview-stage-card">
       <h3>
-        <span>第一步：先看清这 ${versions.length} 种做出来的产品样子，点选你要哪一版${renderFilesReadPill(preview.filesRead)}</span>
+        <span>已有这 ${versions.length} 种做出来的产品样子（点上方按钮可一次出齐首推）${renderFilesReadPill(preview.filesRead)}</span>
         <span class="timer-text" style="display:inline-block;">${preview.durationMs ? `耗时 ${(preview.durationMs / 1000).toFixed(1)}s` : ''}</span>
       </h3>
       <div class="preview-compare-grid">
         ${cardsHtml}
       </div>
       <div class="input-toolbar" style="margin-top:10px;">
-        <button type="button" class="btn btn-accent" id="btn-run-audit">按我选的样子，拆解并给出首推方向</button>
-        <span id="audit-timer" class="timer-text hidden">已用 0 秒...</span>
+        <button type="button" class="btn btn-accent" id="btn-legacy-run-audit">按我选的样子，补出唯一首推方向</button>
       </div>
     </div>
   `;
@@ -458,9 +463,9 @@ function renderPreviewArea(task) {
     });
   });
 
-  const auditBtn = el('btn-run-audit');
-  if (auditBtn) {
-    auditBtn.addEventListener('click', handleRunAudit);
+  const legacyAuditBtn = el('btn-legacy-run-audit');
+  if (legacyAuditBtn) {
+    legacyAuditBtn.addEventListener('click', handleRunAudit);
   }
 }
 
@@ -542,10 +547,14 @@ function renderReplyOutputBlock(audit) {
       </details>`
     : '';
 
+  const chosenVerPill = latestReply.chosenVersion?.headline
+    ? `<span class="chosen-side-pill">按「${escapeHtml(latestReply.chosenVersion.badgeLabel || '已选方案')}：${escapeHtml(latestReply.chosenVersion.headline)}」生成</span>`
+    : '';
+
   return `
     <div class="reply-output-card">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
-        <strong style="font-size:14px;">按已确认需求写好的回复（唯一一条，直接发给 ${escapeHtml(audit.aiSource)}）</strong>
+        <strong style="font-size:14px;">按已确认需求写好的回复（唯一一条，直接发给 ${escapeHtml(audit.aiSource)}）${chosenVerPill}</strong>
         <button type="button" class="btn btn-accent btn-sm" id="btn-copy-command-reply">一键复制发给对方 AI</button>
       </div>
       <div class="kv-line" style="color:var(--text-sub);margin-bottom:8px;">
@@ -798,20 +807,52 @@ function renderLatestAuditResult(task) {
   }
 
   const parts = [];
-  const chosenVer = latest.chosenVersion && typeof latest.chosenVersion === 'object'
-    ? latest.chosenVersion
-    : null;
-  const sideLabelText = chosenVer?.headline
-    ? `${chosenVer.badgeLabel || '已选方案'}：${chosenVer.headline}`
-    : latest.chosenSide === 'ai'
-      ? '照对面 AI 做出来的样子'
-      : latest.chosenSide === 'user'
-        ? '按你的需要做出来的样子'
-        : latest.chosenSide === 'alternative'
-          ? '其他备选方案做出来的样子'
-          : '';
+  const versions = normalizePreviewVersions(
+    Array.isArray(r.productVersions) && r.productVersions.length > 0
+      ? r
+      : (latest.productPreview || (task.latestPreview?.aiReply === latest.aiReply ? task.latestPreview?.result : null))
+  );
+  const recommendedVer =
+    versions.find((v) => v.id === r.recommendedVersionId) ||
+    versions.find((v) => v.sourceType === 'user') ||
+    versions[0] ||
+    null;
+
+  if (state.selectedPreviewId !== latest.id) {
+    state.selectedPreviewId = latest.id;
+    const replies = Array.isArray(latest.replies) ? latest.replies : [];
+    const latestReply = replies.length > 0 ? replies[replies.length - 1] : null;
+    const matchedReplyVer = latestReply?.chosenVersion?.id
+      ? versions.find((v) => v.id === latestReply.chosenVersion.id)
+      : null;
+    const matchedAuditVer = latest.chosenVersion?.id
+      ? versions.find((v) => v.id === latest.chosenVersion.id)
+      : null;
+    const matchedSideVer = latest.chosenSide
+      ? versions.find((v) => v.sourceType === latest.chosenSide)
+      : null;
+    state.selectedPreviewVersionId =
+      matchedReplyVer?.id ||
+      matchedAuditVer?.id ||
+      recommendedVer?.id ||
+      matchedSideVer?.id ||
+      null;
+  }
+
+  const activeSelectedVer = versions.find((v) => v.id === state.selectedPreviewVersionId) || recommendedVer || null;
+  const sideLabelText = activeSelectedVer?.headline
+    ? `${activeSelectedVer.badgeLabel || '首推版本'}：${activeSelectedVer.headline}`
+    : latest.chosenVersion?.headline
+      ? `${latest.chosenVersion.badgeLabel || '已选方案'}：${latest.chosenVersion.headline}`
+      : latest.chosenSide === 'ai'
+        ? '照对面 AI 做出来的样子'
+        : latest.chosenSide === 'user'
+          ? '按你的需要做出来的样子'
+          : latest.chosenSide === 'alternative'
+            ? '其他备选方案做出来的样子'
+            : '';
   const sideBadge = sideLabelText
-    ? `<span class="chosen-side-pill">已按「${escapeHtml(sideLabelText)}」定方向</span>`
+    ? `<span class="chosen-side-pill" id="audit-chosen-pill">当前定调：「${escapeHtml(sideLabelText)}」</span>`
     : '';
 
   // 1. 结论置顶
@@ -822,7 +863,22 @@ function renderLatestAuditResult(task) {
     </div>
   `);
 
-  // 2. 唯一首推方向（工具直接定好，不让用户再判断要不要改）
+  // 2. 产品样子对比卡片（与首推同一步一次出齐，可直接点换）
+  if (versions.length > 0) {
+    const cardsHtml = renderVersionCardsHtml(versions, state.selectedPreviewVersionId, recommendedVer?.id || null);
+    parts.push(`
+      <div class="block-card preview-stage-card">
+        <h3>
+          <span>这 ${versions.length} 种做出来的产品样子（已默认选中工具首推，想换别的直接点卡片）</span>
+        </h3>
+        <div class="preview-compare-grid">
+          ${cardsHtml}
+        </div>
+      </div>
+    `);
+  }
+
+  // 3. 唯一首推方向与发给对方 AI 的话
   const { options: decisionOptions } = resolveAuditOptions(r);
   const topOption = decisionOptions[0] || null;
   state.selectedDecisionAuditId = latest.id;
@@ -849,13 +905,26 @@ function renderLatestAuditResult(task) {
     `;
   }
 
+  const switchedFromRecommended = Boolean(
+    activeSelectedVer &&
+    recommendedVer &&
+    activeSelectedVer.id !== recommendedVer.id
+  );
+  const switchHintHtml = switchedFromRecommended
+    ? `<div id="version-switch-hint" class="version-switch-hint">已改选「${escapeHtml(activeSelectedVer.badgeLabel)}：${escapeHtml(activeSelectedVer.headline)}」——点下方按钮将直接按你新选的这版写发给对方 AI 的话，不用重跑分析</div>`
+    : '<div id="version-switch-hint" class="version-switch-hint hidden"></div>';
+  const genBtnLabel = switchedFromRecommended
+    ? '按我新选的这版，写一条发给对方 AI 的话'
+    : '按首推方向，写一条发给对方 AI 的话';
+
   const curAnchor = task.anchor || {};
   const curBoundariesText = Array.isArray(curAnchor.hardBoundaries) ? curAnchor.hardBoundaries.join('\n') : '';
 
   parts.push(`
     <div class="block-card decision-action-card">
-      <h3>第二步：按选定样子，直接给你唯一首推方向</h3>
+      <h3>唯一首推方向与发给对方 AI 的话</h3>
       ${singleRecHtml}
+      ${switchHintHtml}
       <details class="reconfirm-box">
         <summary>额外微调（选填，平时不用点开）</summary>
         <div class="form-row">
@@ -876,14 +945,14 @@ function renderLatestAuditResult(task) {
         </div>
       </details>
       <div class="input-toolbar" style="margin-top:10px;">
-        <button type="button" class="btn btn-accent" id="btn-generate-reply">按这个首推方向，写一条发给对方 AI 的话</button>
+        <button type="button" class="btn btn-accent" id="btn-generate-reply">${genBtnLabel}</button>
         <span id="reply-timer" class="timer-text hidden">已用 0 秒...</span>
       </div>
       <div id="reply-error" class="error-banner hidden" style="margin-top:8px;"></div>
     </div>
   `);
 
-  // 3. 生成的指令卡片（若有）紧接在生成按钮下方
+  // 4. 生成的指令卡片（若有）紧接在生成按钮下方
   const replyOutputHtml = renderReplyOutputBlock(latest);
   if (replyOutputHtml) {
     parts.push(replyOutputHtml);
@@ -899,7 +968,7 @@ function renderLatestAuditResult(task) {
     `);
   }
 
-  // 4. 依据与拆解详情默认收起
+  // 5. 依据与拆解详情默认收起
   const detailFoldHtml = renderAuditDetailFold(r);
   if (detailFoldHtml) {
     parts.push(detailFoldHtml);
@@ -907,6 +976,43 @@ function renderLatestAuditResult(task) {
 
   area.innerHTML = parts.join('');
   area.classList.remove('hidden');
+
+  area.querySelectorAll('.product-picture-card').forEach((card) => {
+    card.addEventListener('click', () => {
+      const versionId = card.dataset.versionId;
+      if (!versionId) return;
+      state.selectedPreviewVersionId = versionId;
+      const picked = versions.find((v) => v.id === versionId) || null;
+      area.querySelectorAll('.product-picture-card').forEach((c) => {
+        const isCurrent = c.dataset.versionId === versionId;
+        c.classList.toggle('selected', isCurrent);
+        c.setAttribute('aria-pressed', isCurrent ? 'true' : 'false');
+        const tag = c.querySelector('.product-card-pick');
+        if (tag) tag.textContent = isCurrent ? '✓ 已选' : '点选这版';
+      });
+      const hintEl = el('version-switch-hint');
+      const genBtn = el('btn-generate-reply');
+      const pillEl = el('audit-chosen-pill');
+      const isSwitched = Boolean(picked && recommendedVer && picked.id !== recommendedVer.id);
+      if (hintEl) {
+        if (isSwitched) {
+          hintEl.textContent = `已改选「${picked.badgeLabel}：${picked.headline}」——点下方按钮将直接按你新选的这版写发给对方 AI 的话，不用重跑分析`;
+          hintEl.classList.remove('hidden');
+        } else {
+          hintEl.textContent = '';
+          hintEl.classList.add('hidden');
+        }
+      }
+      if (genBtn) {
+        genBtn.textContent = isSwitched
+          ? '按我新选的这版，写一条发给对方 AI 的话'
+          : '按首推方向，写一条发给对方 AI 的话';
+      }
+      if (pillEl && picked) {
+        pillEl.textContent = `当前定调：「${picked.badgeLabel}：${picked.headline}」`;
+      }
+    });
+  });
 
   const genReplyBtn = el('btn-generate-reply');
   if (genReplyBtn) {
@@ -1184,17 +1290,6 @@ async function handleRunAudit() {
   const errBox = el('audit-error');
   errBox.classList.add('hidden');
 
-  const previewVersions = task.latestPreview?.result
-    ? normalizePreviewVersions(task.latestPreview.result)
-    : [];
-  const chosenVersion = previewVersions.find((v) => v.id === state.selectedPreviewVersionId) || null;
-  if (previewVersions.length > 0 && !chosenVersion) {
-    showToast('请先点选一版你想要的产品样子');
-    errBox.textContent = '请先在上面的产品样子卡片里点选一版，再点「按我选的样子，拆解并给出首推方向」。';
-    errBox.classList.remove('hidden');
-    return;
-  }
-
   const aiReply = el('audit-reply-input').value.trim() || task.latestPreview?.aiReply || '';
   const promptSent = el('audit-prompt-sent').value.trim() || task.latestPreview?.promptSent || '';
   const roughGoal = el('goal-input').value.trim() || task.latestPreview?.roughGoal || '';
@@ -1205,9 +1300,17 @@ async function handleRunAudit() {
     return;
   }
 
+  const hasPendingLegacyPreview = Array.isArray(task.audits) && task.audits.length === 0 && Boolean(task.latestPreview?.result);
+  const legacyVersions = hasPendingLegacyPreview ? normalizePreviewVersions(task.latestPreview.result) : [];
+  const legacyChosen = hasPendingLegacyPreview
+    ? (legacyVersions.find((v) => v.id === state.selectedPreviewVersionId) || null)
+    : null;
+
   state.auditBusy = true;
   const auditBtn = el('btn-run-audit');
   if (auditBtn) auditBtn.disabled = true;
+  const legacyBtn = el('btn-legacy-run-audit');
+  if (legacyBtn) legacyBtn.disabled = true;
   const stopTimer = startTimer(el('audit-timer'));
 
   try {
@@ -1218,19 +1321,23 @@ async function handleRunAudit() {
         promptSent,
         aiReply,
         roughGoal,
-        chosenSide: chosenVersion?.sourceType || '',
-        chosenVersion,
-        productPreview: task.latestPreview?.result || null
+        chosenSide: legacyChosen?.sourceType || '',
+        chosenVersion: legacyChosen,
+        productPreview: hasPendingLegacyPreview ? task.latestPreview.result : null
       })
     });
 
     const idx = state.tasks.findIndex((t) => t.id === updated.id);
     if (idx !== -1) state.tasks[idx] = updated;
+    state.selectedPreviewId = null;
+    state.selectedPreviewVersionId = null;
     state.selectedDecisionId = null;
     state.selectedDecisionAuditId = null;
 
     renderTaskList();
     renderWorkspace();
+    const auditAreaEl = el('audit-result-area');
+    if (auditAreaEl) auditAreaEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   } catch (err) {
     errBox.textContent = err.message;
     errBox.classList.remove('hidden');
@@ -1239,6 +1346,8 @@ async function handleRunAudit() {
     state.auditBusy = false;
     const latestAuditBtn = el('btn-run-audit');
     if (latestAuditBtn) latestAuditBtn.disabled = false;
+    const latestLegacyBtn = el('btn-legacy-run-audit');
+    if (latestLegacyBtn) latestLegacyBtn.disabled = false;
   }
 }
 
@@ -1279,6 +1388,13 @@ async function handleGenerateCommandReply(audit) {
       }
     : null;
 
+  const versions = normalizePreviewVersions(
+    Array.isArray(audit.result?.productVersions) && audit.result.productVersions.length > 0
+      ? audit.result
+      : (audit.productPreview || (task.latestPreview?.aiReply === audit.aiReply ? task.latestPreview?.result : null))
+  );
+  const chosenVersion = versions.find((v) => v.id === state.selectedPreviewVersionId) || null;
+
   state.replyBusy = true;
   const btn = el('btn-generate-reply');
   if (btn) btn.disabled = true;
@@ -1292,6 +1408,7 @@ async function handleGenerateCommandReply(audit) {
         method: 'POST',
         body: JSON.stringify({
           selectedOptions,
+          chosenVersion,
           customRequirement,
           updatedAnchor
         })
@@ -1477,7 +1594,7 @@ function bindEvents() {
   el('btn-save-anchor-only').addEventListener('click', saveAnchorEditOnly);
 
   el('btn-quick-first-prompt').addEventListener('click', handleQuickFirstPrompt);
-  el('btn-run-preview').addEventListener('click', handleRunPreview);
+  el('btn-run-audit').addEventListener('click', handleRunAudit);
   el('btn-send-chat').addEventListener('click', handleSendChat);
   el('btn-clear-chat').addEventListener('click', handleClearChat);
   el('chat-input').addEventListener('keydown', (e) => {

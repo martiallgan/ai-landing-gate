@@ -328,7 +328,7 @@ export function buildPreviewPrompt({
 }
 
 /**
- * 构建第 2 步提示词：按用户选定的那张产品样子，直接给出 1 句总判断与唯一 1 个首推方向（不让用户纠结要不要改）。
+ * 构建一步到位提示词：同时画出 2–4 个有实质区别的产品样子（productVersions），并直接选定唯一默认首推版本（recommendedVersionId）与唯一首推方向（decisionOptions[0]）。
  */
 export function buildAuditPrompt({
   task,
@@ -348,24 +348,20 @@ export function buildAuditPrompt({
   const fileSection = formatFileContextSection(fileContext);
   const effectiveRoughGoal = String(roughGoal || task?.draftInput || '').trim();
 
-  let previewContext = '（未先对比产品样子）';
-  const versions = normalizePreviewVersions(productPreview);
-  if (versions.length > 0 || (chosenVersion && typeof chosenVersion === 'object')) {
+  let legacyPreviewSection = '';
+  const legacyVersions = normalizePreviewVersions(productPreview);
+  if (legacyVersions.length > 0 || (chosenVersion && typeof chosenVersion === 'object' && chosenVersion.headline)) {
     const matchedChosen = (chosenVersion && typeof chosenVersion === 'object' && chosenVersion.headline)
       ? chosenVersion
-      : versions.find((v) => v.sourceType === chosenSide || v.id === chosenSide) || null;
+      : legacyVersions.find((v) => v.sourceType === chosenSide || v.id === chosenSide) || null;
     const chosenSummary = matchedChosen
-      ? `【用户刚刚点选了：${matchedChosen.badgeLabel || matchedChosen.sourceType} — ${matchedChosen.headline}】`
-      : chosenSide === 'ai'
-        ? '【用户刚刚点选了：照对面 AI 做出来的产品样子】'
-        : chosenSide === 'user'
-          ? '【用户刚刚点选了：按你的需要做出来的产品样子】'
-          : chosenSide === 'alternative'
-            ? '【用户刚刚点选了：备选/其他方案产品样子】'
-            : '【用户尚未指定选哪一版，以贴合用户需求为准】';
-    previewContext = [
+      ? `【用户参考过的版本：${matchedChosen.badgeLabel || matchedChosen.sourceType} — ${matchedChosen.headline}】`
+      : '';
+    legacyPreviewSection = [
+      '',
+      '历史预览参考（如有）：',
       chosenSummary,
-      ...versions.map((v) =>
+      ...legacyVersions.map((v) =>
         `- ${v.badgeLabel}（${v.headline}）：${v.whatItLooksLike}${v.keyDifference ? `（关键区别：${v.keyDifference}）` : ''}`
       )
     ]
@@ -378,28 +374,32 @@ export function buildAuditPrompt({
     PATH_AND_NO_NITPICK_RULE,
     PLAIN_SPEECH_RULE,
     '',
-    '背景：用户刚才已经看过了多种产品样子对比并选定了最想要的那一版。现在你直接替他拍板，给出唯一首推方向，不给他留多个平级方向纠结，也不让他自己猜要不要改。',
+    '当前是【一次出齐】：贴入对面 AI 回复后，一次同时给出「各版产品样子对比」和「你替用户直接拍板的唯一首推」，不让用户再费神先猜要不要改。',
     '',
-    '必须严格遵守的四条硬规则：',
-    '1. 【taskTitle & 一句拍板结论（oneLineConclusion）】',
-    '   - taskTitle：6–14 个日常汉字概括这件事。',
-    '   - oneLineConclusion：1 句大白话直接按用户选的那一版定调（说清照这个样子怎么往下做，不两头讨好）；verdictLabel 给简短定性标签。',
-    '2. 【只给唯一 1 个首推方向（decisionOptions 仅 1 项）】',
-    '   - decisionOptions 数组**必须只有 1 项**（id 写 "opt_1"，isRecommended 设为 true，recommendedOptionId 设为 "opt_1"）。',
+    '必须严格遵守的五条硬规则：',
+    '1. 【taskTitle】：用 6–14 个日常汉字概括这件事叫什么。',
+    '2. 【productVersions（2–4 个有实质区别的产品样子，绝不硬凑空泛版本）】：',
+    '   - 必须包含 1 个 sourceType 为 "ai" 的版本：照对面 AI 主推做法做，最后产品长这样（badgeLabel 例如："AI 主推做法"）。',
+    '   - 必须包含 1 个 sourceType 为 "user" 的版本：按你写的需求做，最后产品长这样（badgeLabel 例如："按你的需要"）。',
+    '   - 如果对面 AI 的回复里还给了备选方向、折中办法，或者你能一眼看出第 3/4 个明显不同的可行做法（例如折叠抽屉、状态标签、点选改写等不同产品形态），再补充 1–2 个 sourceType 为 "alternative" 的版本（badgeLabel 写清特点，如 "折叠详情版" / "点选改写版"）；没有别的值得单列的区别做法时只输出 2 个。',
+    '   - 每个版本必填 6 个字段：id（如 "ver_ai"、"ver_user"、"ver_alt_1"、"ver_alt_2"）、sourceType（"ai"|"user"|"alternative"）、badgeLabel（4–10 字标签）、headline（不超过 18 字短标题）、whatItLooksLike（2–3 句日常大白话，说清打开第一眼看到什么、多出了什么、缺了什么或怎么操作）、keyDifference（1 句直说这版和别版最明显的 1 处区别）。',
+    '3. 【recommendedVersionId & 一句拍板结论（oneLineConclusion）】：',
+    '   - recommendedVersionId 必须填 productVersions 里最符合用户真需求、最值得默认照着做的那 1 个版本的 id（例如 "ver_user"、"ver_alt_1" 或 "ver_ai"）。',
+    '   - oneLineConclusion 用 1 句大白话直接按你推荐的这个版本定调（说清怎么往下做，不两头讨好、不让用户猜要不要改）；verdictLabel 给简短定性标签。',
+    '4. 【只给唯一 1 个首推方向（decisionOptions 仅 1 项）】：',
+    '   - decisionOptions 数组**必须只有 1 项**（id 写 "opt_1"，isRecommended 设为 true，recommendedOptionId 设为 "opt_1"），且与 recommendedVersionId 对齐。',
     '   - 严禁再塞第二个备选让人犯选择困难！',
     '   - 写清 4 个极短大白话字段：title（1 句行动名）、whatYouDoNext（下一步具体让对面 AI 交什么，1 句话）、tradeoff（1 句交代唯一需要注意的小代价或边界）、commandFocus（发给对方 AI 时钉死的重点）。',
-    '3. 【折叠依据（keyIssues + suggestionBreakdowns + userBlindSpotNote）】',
-    '   - 这些内容都会默认折叠起来备查：keyIssues 写 0–3 条真正卡住落地的核心问题（没有就 []），suggestionBreakdowns 写最多 3 条主线建议，userBlindSpotNote 写 0–1 句盲区提醒（没有就 ""）；严禁跨块车轱辘复述同一句话。',
-    '4. 【禁止抠字眼 & 禁用空词】严禁出现以下空词：' + FORBIDDEN_BUZZWORDS.join('、') + '。',
+    '5. 【折叠依据（keyIssues + suggestionBreakdowns + userBlindSpotNote） & 禁用空词】：',
+    '   - 这些内容会默认折叠起来备查：keyIssues 写 0–3 条真正卡住落地的核心问题（没有就 []），suggestionBreakdowns 写最多 3 条主线建议，userBlindSpotNote 写 0–1 句盲区提醒（没有就 ""）；严禁跨块车轱辘复述同一句话。',
+    '   - 严禁出现以下空词：' + FORBIDDEN_BUZZWORDS.join('、') + '。',
     customRulesText,
     '用户写的大概想法：',
-    effectiveRoughGoal || '（未单独写）',
+    effectiveRoughGoal || '（未单独写，从他问过的话和回复里反推他真正想要什么）',
     '',
     '用户已确认的需求基准（如有）：',
     formatAnchorBlock(task?.anchor),
-    '',
-    '产品样子对比与用户刚选中的版本：',
-    previewContext,
+    legacyPreviewSection,
     fileSection,
     `外部 AI 来源：${aiSource || '其他 AI'}`,
     '',
@@ -412,7 +412,9 @@ export function buildAuditPrompt({
     '<<<AI_REPLY',
     String(aiReply || '').trim(),
     'AI_REPLY>>>'
-  ].join('\n');
+  ]
+    .filter((line) => line !== undefined)
+    .join('\n');
 }
 
 /**
@@ -423,6 +425,7 @@ export function buildReplyCommandPrompt({
   audit,
   confirmedAnchor,
   selectedOptions = [],
+  chosenVersion = null,
   customRequirement = '',
   fileContext = null,
   settings = {}
@@ -472,6 +475,28 @@ export function buildReplyCommandPrompt({
     ? `\n用户长期守则（必须遵守）：\n${settings.customRules}\n`
     : '';
 
+  const hasChosenVersion = Boolean(chosenVersion && typeof chosenVersion === 'object' && chosenVersion.headline);
+  const switchedFromRec = Boolean(
+    hasChosenVersion &&
+    auditResult.recommendedVersionId &&
+    chosenVersion.id &&
+    chosenVersion.id !== auditResult.recommendedVersionId
+  );
+  const chosenVersionSection = hasChosenVersion
+    ? [
+        '',
+        '用户最终点选的产品样子（必须以此为准）：',
+        `- 版本：${chosenVersion.badgeLabel || chosenVersion.sourceType || '已选版本'} — ${chosenVersion.headline}`,
+        chosenVersion.whatItLooksLike ? `- 做出来的样子：${chosenVersion.whatItLooksLike}` : '',
+        chosenVersion.keyDifference ? `- 关键区别：${chosenVersion.keyDifference}` : '',
+        switchedFromRec
+          ? '注意：用户没有选默认首推，而是改选了上面这版产品样子；请完全按用户最终选定的这版样子写 replyToAi，不要强行拉回默认首推。'
+          : ''
+      ]
+        .filter(Boolean)
+        .join('\n')
+    : '';
+
   return [
     '你现在只做一件事：按用户最新确认的需求，写出【唯一一条】可以直接复制发给对方 AI 的话，推进真正要达成的结果。',
     PATH_AND_NO_NITPICK_RULE,
@@ -498,6 +523,7 @@ export function buildReplyCommandPrompt({
     '',
     '上一步已经直接否掉的问题：',
     rejectedSummary,
+    chosenVersionSection,
     '',
     '用户看完利弊后选定的处理方向：',
     selectedText,
@@ -518,25 +544,31 @@ export function buildTaskChatPrompt({ task, message, fileContext = null, setting
     ? `\n用户长期守则（必须遵守）：\n${settings.customRules}\n`
     : '';
 
-  const preview = task?.latestPreview?.result;
-  const previewVersions = normalizePreviewVersions(preview);
+  const audits = Array.isArray(task?.audits) ? task.audits : [];
+  const latestAudit = audits.length > 0 ? audits[audits.length - 1] : null;
+  const previewSource = (latestAudit?.result?.productVersions)
+    ? latestAudit.result
+    : (latestAudit?.productPreview || task?.latestPreview?.result);
+  const previewVersions = normalizePreviewVersions(previewSource);
   const previewSection = previewVersions.length > 0
     ? [
-        '第 1 步各版本产品样子对比：',
+        '各版本产品样子对比：',
         ...previewVersions.map(
           (v) => `- ${v.badgeLabel}（${v.headline || ''}）：${v.whatItLooksLike || ''}`
         )
       ].join('\n')
     : '';
 
-  const audits = Array.isArray(task?.audits) ? task.audits : [];
-  const latestAudit = audits.length > 0 ? audits[audits.length - 1] : null;
   const firstRec = Array.isArray(latestAudit?.result?.decisionOptions)
     ? latestAudit.result.decisionOptions[0]
     : null;
-  const chosenVer = latestAudit?.chosenVersion && typeof latestAudit.chosenVersion === 'object'
-    ? latestAudit.chosenVersion
-    : null;
+  const replies = Array.isArray(latestAudit?.replies) ? latestAudit.replies : [];
+  const latestReply = replies.length > 0 ? replies[replies.length - 1] : null;
+  const chosenVer = (latestReply?.chosenVersion && typeof latestReply.chosenVersion === 'object' && latestReply.chosenVersion.headline)
+    ? latestReply.chosenVersion
+    : (latestAudit?.chosenVersion && typeof latestAudit.chosenVersion === 'object' && latestAudit.chosenVersion.headline)
+      ? latestAudit.chosenVersion
+      : previewVersions.find((v) => v.id === latestAudit?.result?.recommendedVersionId) || null;
   const chosenLabel = chosenVer?.headline
     ? `用户选了：${chosenVer.badgeLabel || chosenVer.sourceType || '该版本'} — ${chosenVer.headline}`
     : latestAudit?.chosenSide === 'ai'

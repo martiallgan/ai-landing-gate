@@ -12,7 +12,7 @@
     <aside class="sidebar">
       <div class="brand-box">
         <div class="brand-title">落地把关 v2.1</div>
-        <div class="brand-sub">先看所有方案做出来的产品样子选一版，再一键出首推方向与回复；有细节随时在下面问我</div>
+        <div class="brand-sub">贴入对面 AI 回复，一次出齐各版产品样子与唯一首推；点选要哪版，1 键写回复，细节随时在下面问</div>
       </div>
 
       <div class="sidebar-actions">
@@ -110,13 +110,13 @@
           </div>
         </section>
 
-        <!-- 主区：先看产品样子对比选一版 -> 按所选样子直接出唯一首推 -> 下面直接沟通细节 -->
+        <!-- 主区：一次出齐各版产品样子与唯一首推 -> 点选要哪版直接写回复 -> 下面直接沟通细节 -->
         <div class="workspace-stack">
           <section class="panel" id="panel-audit">
             <div class="panel-header">
               <div>
-                <h2>先看产品样子对比，再出唯一首推</h2>
-                <p class="panel-desc">贴入对面 AI 的回复：先把照 AI 做法、按你需求和其他可行方案做出来的样子并排看清，点选 1 版后直接出唯一首推方向和回复。</p>
+                <h2>一次出齐产品样子对比与唯一首推</h2>
+                <p class="panel-desc">贴入对面 AI 的回复，点 1 次同时看到各方案做出来的产品样子和工具替你定好的唯一首推；想换另一版直接点卡片再生成回复。</p>
               </div>
             </div>
 
@@ -142,16 +142,16 @@
               <textarea id="audit-reply-input" rows="6" placeholder="粘贴对方 AI 给你的回答、方案、代码或建议..."></textarea>
 
               <div class="input-toolbar">
-                <button id="btn-run-preview" class="btn btn-primary" type="button">先看产品样子对比</button>
-                <span id="preview-timer" class="timer-text hidden">已用 0 秒...</span>
+                <button id="btn-run-audit" class="btn btn-primary" type="button">对比产品样子并直接出首推</button>
+                <span id="audit-timer" class="timer-text hidden">已用 0 秒...</span>
               </div>
               <div id="audit-error" class="error-banner hidden"></div>
             </div>
 
-            <!-- 第 1 步输出：并排两张产品样子对比 -->
+            <!-- 兼容旧版只有 preview 尚未跑 audit 的任务 -->
             <div id="preview-result-area" class="result-area hidden"></div>
 
-            <!-- 第 2 步输出：按选定样子给出唯一首推 + 生成回复 -->
+            <!-- 一次出齐：各版产品样子对比 + 唯一首推 + 生成回复 -->
             <div id="audit-result-area" class="result-area hidden"></div>
 
             <details id="audit-history-details" class="history-details hidden">
@@ -165,7 +165,7 @@
             <div class="chat-panel-header">
               <div>
                 <h2>直接跟本工具 AI 沟通细节</h2>
-                <p class="panel-desc">对上面两张产品样子、首推方向或任何细节拿不准，直接在这里问我（自动带上上面全部内容）</p>
+                <p class="panel-desc">对上面的产品样子、首推方向或任何细节拿不准，直接在这里问我（自动带上上面全部内容）</p>
               </div>
               <button id="btn-clear-chat" class="btn btn-ghost btn-sm hidden" type="button">清空这段对话</button>
             </div>

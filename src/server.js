@@ -447,6 +447,9 @@ export function createApp({
 
       const body = await readJsonBody(req);
       const selectedOptions = Array.isArray(body.selectedOptions) ? body.selectedOptions : [];
+      const chosenVersion = body.chosenVersion && typeof body.chosenVersion === 'object'
+        ? body.chosenVersion
+        : null;
       const customRequirement = typeof body.customRequirement === 'string'
         ? body.customRequirement.trim()
         : '';
@@ -458,7 +461,7 @@ export function createApp({
         throw new HttpError(400, '更新后的「想做成什么」不能为空');
       }
 
-      if (selectedOptions.length === 0 && !customRequirement && !rawUpdatedAnchor) {
+      if (selectedOptions.length === 0 && !chosenVersion && !customRequirement && !rawUpdatedAnchor) {
         throw new HttpError(400, '请先确认首推方向或写一句补充要求');
       }
 
@@ -479,6 +482,7 @@ export function createApp({
         audit,
         confirmedAnchor: activeAnchor,
         selectedOptions,
+        chosenVersion,
         customRequirement,
         fileContext,
         settings
@@ -493,6 +497,7 @@ export function createApp({
 
       const saved = activeStore.appendAuditReply(taskId, auditId, {
         selectedOptions,
+        chosenVersion,
         customRequirement,
         updatedAnchor: rawUpdatedAnchor,
         filesRead: fileContext.filesRead,

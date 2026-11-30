@@ -2,6 +2,35 @@
   "type": "object",
   "properties": {
     "taskTitle": { "type": "string" },
+    "productVersions": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 4,
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "sourceType": {
+            "type": "string",
+            "enum": ["ai", "user", "alternative"]
+          },
+          "badgeLabel": { "type": "string" },
+          "headline": { "type": "string" },
+          "whatItLooksLike": { "type": "string" },
+          "keyDifference": { "type": "string" }
+        },
+        "required": [
+          "id",
+          "sourceType",
+          "badgeLabel",
+          "headline",
+          "whatItLooksLike",
+          "keyDifference"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "recommendedVersionId": { "type": "string" },
     "verdict": {
       "type": "string",
       "enum": [
@@ -71,6 +100,8 @@
   },
   "required": [
     "taskTitle",
+    "productVersions",
+    "recommendedVersionId",
     "verdict",
     "verdictLabel",
     "oneLineConclusion",
