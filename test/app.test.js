@@ -9,7 +9,9 @@ import {
   buildPreviewPrompt,
   buildAuditPrompt,
   buildReplyCommandPrompt,
-  buildTaskChatPrompt
+  buildTaskChatPrompt,
+  buildVerifyPrompt,
+  buildVerifyReplyPrompt
 } from '../src/prompts.js';
 import { buildCodexExecArgs } from '../src/llm/codexRunner.js';
 import { createApp } from '../src/server.js';
@@ -52,13 +54,14 @@ function assertStrictSchemaNode(node, loc) {
   }
 }
 
-test('五份 JSON Schema 符合严格结构化输出规范', () => {
+test('六份 JSON Schema 符合严格结构化输出规范', () => {
   for (const name of [
     'gate.schema.json',
     'preview.schema.json',
     'audit.schema.json',
     'reply.schema.json',
-    'chat.schema.json'
+    'chat.schema.json',
+    'verify.schema.json'
   ]) {
     const schemaPath = path.join(PROJECT_ROOT, 'schemas', name);
     const schema = JSON.parse(fs.readFileSync(schemaPath, 'utf8'));
@@ -84,11 +87,12 @@ test('提示词与界面文件不包含禁用空词', () => {
   }
 });
 
-test('buildCodexExecArgs 正确隔离全局配置并保留代理参数', () => {
+test('buildCodexExecArgs 正确隔离全局配置并保留代理参数与截图参数', () => {
   const args = buildCodexExecArgs({
     emptyCwd: '/tmp/empty',
     schemaPath: '/tmp/schema.json',
     outPath: '/tmp/out.json',
+    imagePaths: ['/tmp/shot1.png'],
     settings: {
       model: 'gpt-6.2-astra',
       reasoningEffort: 'low',
@@ -101,6 +105,8 @@ test('buildCodexExecArgs 正确隔离全局配置并保留代理参数', () => {
   assert.ok(args.includes('model="gpt-6.2-astra"'));
   assert.ok(args.includes('model_reasoning_effort="low"'));
   assert.ok(args.includes('service_tier="priority"'));
+  const imgIdx = args.indexOf('-i');
+  assert.ok(imgIdx !== -1 && args[imgIdx + 1] === '/tmp/shot1.png');
 });
 
 test('store 需求确认状态、妥协更新及旧数据兼容持久化正常', () => {
@@ -461,6 +467,34 @@ test('prompts 在未确认前分两步（先出猜测选项，再提出需求）
     message: '看旧版'
   });
   assert.match(legacyChatPrompt, /旧用户描述/);
+
+  const verifyPrompt = buildVerifyPrompt({
+    task: {
+      title: '团队周报首页',
+      draftInput: '打开就看到首改项和重要风险',
+      anchor: { realGoal: '第一眼看清先改哪条', doneCriteria: '风险不折叠', hardBoundaries: [] }
+    },
+    artifactText: '目前打开先看 3 条背景说明，再往下拉才看到首改项。',
+    imageCount: 1
+  });
+  assert.match(verifyPrompt, /附上了 1 张产品实际截图/);
+  assert.match(verifyPrompt, /actualProductLook/);
+  assert.match(verifyPrompt, /hasBetterAlternative/);
+
+  const verifyReplyPrompt = buildVerifyReplyPrompt({
+    task: {
+      anchor: { realGoal: '第一眼看清先改哪条', doneCriteria: '风险不折叠', hardBoundaries: [] },
+      audits: [{ aiSource: 'ChatGPT' }]
+    },
+    verification: {
+      result: { actualProductLook: '打开先是 3 条背景说明，首改项被挤到底下。' }
+    },
+    selectedImprovements: [{ id: 'imp_1', title: '把首改项提到最上', why: '首屏看不到', howToFix: '删掉开头背景说明' }],
+    selectedAlternatives: [],
+    customNote: '保留底部风险提示'
+  });
+  assert.match(verifyReplyPrompt, /把首改项提到最上/);
+  assert.match(verifyReplyPrompt, /保留底部风险提示/);
 });
 
 test('fileContext 正确识别中文路径、读取目录并严格跳过敏感病历文件', () => {
@@ -629,6 +663,47 @@ test('HTTP API v2.1：一步一次出齐多版产品样子（含默认首推） 
               }
             ],
             userBlindSpotNote: ''
+          }
+        };
+      }
+      if (kind === 'verify') {
+        return {
+          durationMs: 190,
+          data: {
+            verdictLabel: '方向对了，首屏被背景挤下去',
+            actualProductLook: '截图与正文里开头堆了三段背景介绍，真正先改哪条要往下滑才看得见。',
+            pros: ['重点字号大，看得出想突出先改项'],
+            cons: ['开头背景太占地方'],
+            improvements: [
+              {
+                id: 'imp_1',
+                title: '把背景介绍挪到下面',
+                why: '第一眼就被背景挡住，抓不到先改哪条',
+                howToFix: '打开第一行直接放先改项，背景收进折叠区'
+              }
+            ],
+            hasBetterAlternative: true,
+            alternativeSummary: '可以直接用两段式卡片代替长列表。',
+            alternatives: [
+              {
+                id: 'alt_1',
+                title: '两段式首屏卡片',
+                whatItLooksLike: '顶部固定只摆首改项和重要风险两块卡片',
+                whyBetter: '不用上下滚动就能看全重点',
+                tradeoff: '其余说明都要点开详情才看得到'
+              }
+            ]
+          }
+        };
+      }
+      if (kind === 'verify_reply') {
+        return {
+          durationMs: 140,
+          data: {
+            commandStrategy: '按验出的问题直接改首屏排版并切换两段式卡片',
+            replyToAi: '目前实测首屏被背景介绍占满了。请改用两段式首屏卡片，打开只放先改项和重要风险，背景收到折叠区里。',
+            whyThisWorks: ['直击截图看到的拥挤问题', '直接给出替代版目标形态'],
+            whatToCheckNext: ['打开第一屏是不是只看见首改项与风险']
           }
         };
       }
@@ -823,6 +898,43 @@ test('HTTP API v2.1：一步一次出齐多版产品样子（含默认首推） 
     assert.equal(clearChatRes.status, 200);
     const clearedData = await clearChatRes.json();
     assert.equal(clearedData.task.chatMessages.length, 0);
+
+    // 6. 底部「成品验证」：支持文字 + base64 截图上传，以及勾选改进项/替代方案生成返工话术
+    const oneByOnePng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    const verifyRes = await fetch(`${baseUrl}/api/tasks/${task2.id}/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        artifactText: '目前成品顶部有三段背景文字，首改项在下面。',
+        images: [{ name: 'sample.png', dataUrl: oneByOnePng }]
+      })
+    });
+    assert.equal(verifyRes.status, 200);
+    const verifyData = await verifyRes.json();
+    assert.equal(verifyData.verification.imageNames[0], 'sample.png');
+    assert.equal(verifyData.verification.result.improvements.length, 1);
+    assert.equal(verifyData.verification.result.alternatives.length, 1);
+
+    const verifyReplyRes = await fetch(
+      `${baseUrl}/api/tasks/${task2.id}/verifications/${verifyData.verification.id}/reply`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          selectedImprovements: [verifyData.verification.result.improvements[0]],
+          selectedAlternatives: [verifyData.verification.result.alternatives[0]],
+          customNote: '保留风险红字提醒'
+        })
+      }
+    );
+    assert.equal(verifyReplyRes.status, 200);
+    const verifyReplyData = await verifyReplyRes.json();
+    assert.match(verifyReplyData.reply.result.replyToAi, /两段式首屏卡片/);
+    const tmpRunsDir = path.join(tmpDir, '.tmp-runs');
+    const leftoverImgs = fs.existsSync(tmpRunsDir)
+      ? fs.readdirSync(tmpRunsDir).filter((f) => f.startsWith('verify-img-'))
+      : [];
+    assert.equal(leftoverImgs.length, 0, '验证结束后临时截图文件应被自动清理');
   } finally {
     if (server) {
       await new Promise((resolve) => server.close(resolve));

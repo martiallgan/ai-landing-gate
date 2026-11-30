@@ -1,0 +1,57 @@
+{
+  "type": "object",
+  "properties": {
+    "verdictLabel": { "type": "string" },
+    "actualProductLook": { "type": "string" },
+    "pros": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "cons": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "improvements": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "title": { "type": "string" },
+          "why": { "type": "string" },
+          "howToFix": { "type": "string" }
+        },
+        "required": ["id", "title", "why", "howToFix"],
+        "additionalProperties": false
+      }
+    },
+    "hasBetterAlternative": { "type": "boolean" },
+    "alternativeSummary": { "type": "string" },
+    "alternatives": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "title": { "type": "string" },
+          "whatItLooksLike": { "type": "string" },
+          "whyBetter": { "type": "string" },
+          "tradeoff": { "type": "string" }
+        },
+        "required": ["id", "title", "whatItLooksLike", "whyBetter", "tradeoff"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "verdictLabel",
+    "actualProductLook",
+    "pros",
+    "cons",
+    "improvements",
+    "hasBetterAlternative",
+    "alternativeSummary",
+    "alternatives"
+  ],
+  "additionalProperties": false
+}

@@ -634,3 +634,148 @@ export function buildTaskChatPrompt({ task, message, fileContext = null, setting
     .filter(Boolean)
     .join('\n');
 }
+
+/**
+ * 构建底部「成品验证」提示词：基于文字、本地文件或实际截图，说清实际做出来的产品长什么样、优劣势、需改进处，以及是否有更好的替代方案。
+ */
+export function buildVerifyPrompt({
+  task,
+  artifactText = '',
+  imageCount = 0,
+  fileContext = null,
+  settings = {}
+}) {
+  const customRulesText = settings.customRules
+    ? `\n用户长期守则（必须遵守）：\n${settings.customRules}\n`
+    : '';
+  const fileSection = formatFileContextSection(fileContext);
+
+  const audits = Array.isArray(task?.audits) ? task.audits : [];
+  const latestAudit = audits.length > 0 ? audits[audits.length - 1] : null;
+  const previewSource = latestAudit?.result?.productVersions
+    ? latestAudit.result
+    : (latestAudit?.productPreview || task?.latestPreview?.result);
+  const versions = normalizePreviewVersions(previewSource);
+  const replies = Array.isArray(latestAudit?.replies) ? latestAudit.replies : [];
+  const latestReply = replies.length > 0 ? replies[replies.length - 1] : null;
+  const chosenVer = (latestReply?.chosenVersion && latestReply.chosenVersion.headline)
+    ? latestReply.chosenVersion
+    : (latestAudit?.chosenVersion && latestAudit.chosenVersion.headline)
+      ? latestAudit.chosenVersion
+      : versions.find((v) => v.id === latestAudit?.result?.recommendedVersionId) || null;
+
+  const expectedSection = [
+    chosenVer
+      ? `此前选定的目标产品样子：${chosenVer.badgeLabel || ''} — ${chosenVer.headline}（${chosenVer.whatItLooksLike || ''}）`
+      : '',
+    latestReply?.result?.replyToAi
+      ? `此前发给对方 AI 的要求：\n<<<SENT_TO_AI\n${String(latestReply.result.replyToAi).slice(0, 2000)}\nSENT_TO_AI>>>`
+      : ''
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const imageNotice = imageCount > 0
+    ? `用户附上了 ${imageCount} 张产品实际截图，请结合截图画面与文字/本地文件一起核对（截图里真看得到什么就说什么，不要猜没看到的部分）。`
+    : '本次没有附截图，请完全基于用户给出的成品文字和已自动读取的本地文件核对（没看到的页面细节不要瞎猜）。';
+
+  return [
+    '你是一个直接验真货、说日常大白话的成品把关搭档。现在对面 AI 已经交出成品了，你要帮用户看清它实际长什么样，值不值得用，哪里要改，以及有没有明显更好的做法。',
+    PATH_AND_NO_NITPICK_RULE,
+    PLAIN_SPEECH_RULE,
+    '',
+    '必须严格遵守的五条要求：',
+    '1. 【verdictLabel】：用 6–14 个日常汉字概括当前成品到什么程度（例如 "能直接用，小细节可微调"、"样子做对了，核心风险没写实"），严禁四字文言缩写。',
+    '2. 【actualProductLook】：用 2–4 句大白话客观说清“现在做出来的东西实际长什么样”——打开第一眼能看到什么、怎么一步步操作、实际拿在手里是什么效果。只能写你在截图、正文或本地文件里亲眼看到的内容，看不到的不要编造。',
+    '3. 【pros & cons（优势与劣势）】：',
+    '   - pros：写 1–4 条实际做得好的地方（每条 1 句大白话，说具体好在哪里）。',
+    '   - cons：写 0–4 条实际短板、别扭的地方或潜在隐患（没有明显短板就 []）。',
+    '4. 【improvements（需改进处，0–4 条）】：',
+    '   - 每条写清 id（"imp_1"、"imp_2"...）、title（要改什么，不超过 18 字）、why（为什么得改，1 句）、howToFix（具体怎么改，1 句）。已经够好无需返工就给 []。',
+    '5. 【hasBetterAlternative + alternativeSummary + alternatives（有没有更好的替代方案）】：',
+    '   - 认真评估目前这套做法之外，是不是真有明显更省事、更稳或更好用的替代方案。',
+    '   - 如果**没有**明显更好的替代方案（当前做法已经很贴切）：hasBetterAlternative 设为 false，alternatives 设为 []，alternativeSummary 用 1 句大白话直说现在这套就是合适做法、不用折腾换路，绝不为了凑数硬编替代方案。',
+    '   - 如果**确实有**更好的替代方案（最多 2 个，id 写 "alt_1"、"alt_2"）：hasBetterAlternative 设为 true，alternativeSummary 用 1 句话点明为什么有更好的方案，并在 alternatives 里写清 title、whatItLooksLike（改完后产品实际长什么样）、whyBetter（比现在强在哪）、tradeoff（换这个方案要付出的小代价）。',
+    '6. 全篇严禁出现空词：' + FORBIDDEN_BUZZWORDS.join('、') + '。',
+    customRulesText,
+    `当前任务：${task?.title || '未命名任务'}`,
+    task?.draftInput ? `用户最初想法：${task.draftInput}` : '',
+    '用户需求基准：',
+    formatAnchorBlock(task?.anchor),
+    expectedSection,
+    '',
+    imageNotice,
+    fileSection,
+    '',
+    '用户提供的实际成品内容 / 路径说明：',
+    '<<<ACTUAL_ARTIFACT',
+    String(artifactText || '（用户仅上传了产品截图，未附加文字说明）').trim(),
+    'ACTUAL_ARTIFACT>>>'
+  ]
+    .filter((line) => line !== undefined && line !== '')
+    .join('\n');
+}
+
+/**
+ * 构建「成品验证」后的返工/改进话术提示词：把勾选的需改进处或替代方案整理成唯一一条可直接发给对方 AI 的话。
+ */
+export function buildVerifyReplyPrompt({
+  task,
+  verification,
+  selectedImprovements = [],
+  selectedAlternatives = [],
+  customNote = '',
+  fileContext = null,
+  settings = {}
+}) {
+  const customRulesText = settings.customRules
+    ? `\n用户长期守则（必须遵守）：\n${settings.customRules}\n`
+    : '';
+  const fileSection = formatFileContextSection(fileContext);
+  const audits = Array.isArray(task?.audits) ? task.audits : [];
+  const latestAudit = audits.length > 0 ? audits[audits.length - 1] : null;
+  const aiSource = latestAudit?.aiSource || '对方 AI';
+  const vr = verification?.result || {};
+
+  const impText = Array.isArray(selectedImprovements) && selectedImprovements.length > 0
+    ? selectedImprovements
+        .map((imp, idx) => `${idx + 1}. ${imp.title || ''} —— 原因：${imp.why || ''}；改法：${imp.howToFix || ''}`)
+        .join('\n')
+    : '（未单独勾选改进项）';
+
+  const altText = Array.isArray(selectedAlternatives) && selectedAlternatives.length > 0
+    ? selectedAlternatives
+        .map(
+          (alt, idx) =>
+            `${idx + 1}. 改用替代方案「${alt.title || ''}」：做出来的样子是「${alt.whatItLooksLike || ''}」；优势：${alt.whyBetter || ''}；注意代价：${alt.tradeoff || ''}`
+        )
+        .join('\n')
+    : '（未切换替代方案，继续在原成品基础上修改）';
+
+  return [
+    '你现在只做一件事：根据刚验证完的成品问题与用户勾选的改进要求，写出【唯一一条】可以直接复制发给对方 AI 的返工/升级话术。',
+    PATH_AND_NO_NITPICK_RULE,
+    PLAIN_SPEECH_RULE,
+    '',
+    '核心要求：',
+    `1. replyToAi 必须只写【一条】第一人称、可直接发给【${aiSource}】的干脆中文话（不给多个版本、不客套、不空喊口号）。`,
+    '2. 先一句话肯定目前已经做对了哪一部分（如有），再明确指出这次要改哪几处、或者要按选中的新替代方案怎么重做，并写清改完打开要亲眼看到什么才算过关。',
+    '3. commandStrategy 用一句大白话说明这条话术想把成品推到哪一步；whyThisWorks 写 2–3 条；whatToCheckNext 写下一轮验收重点看哪 2–3 件事。',
+    '4. 全篇严禁出现以下空词：' + FORBIDDEN_BUZZWORDS.join('、') + '。',
+    customRulesText,
+    '用户原本要做成什么：',
+    formatAnchorBlock(task?.anchor),
+    fileSection,
+    '刚才验出来的成品实际样子：',
+    vr.actualProductLook || '（无）',
+    '',
+    '用户勾选要求修改的问题：',
+    impText,
+    '',
+    '用户勾选改用的替代方案：',
+    altText,
+    '',
+    '用户额外补充说明：',
+    String(customNote || '').trim() || '（无）'
+  ].join('\n');
+}

@@ -182,6 +182,41 @@
               <div id="chat-error" class="error-banner hidden"></div>
             </div>
           </section>
+
+          <!-- 最底部：成品验证（确认实际长什么样、评优劣与替代方案，并可一键写返工话术） -->
+          <section class="panel verify-panel" id="panel-verify" style="margin-top:0;">
+            <div class="panel-header">
+              <div>
+                <h2>成品验证：确认实际长什么样、评优劣与替代方案</h2>
+                <p class="panel-desc">把对方 AI 做出来的实际内容、本机文件/文件夹路径贴进来，或者直接粘贴/上传产品截图；验完可直接勾选要改的地方或更好方案，一键写返工话术。</p>
+              </div>
+            </div>
+
+            <div class="panel-input-box">
+              <label class="field-label" for="verify-artifact-input">贴入实际成品内容或本机路径（也支持直接在框里按 Command/Ctrl + V 粘贴截图）</label>
+              <textarea id="verify-artifact-input" rows="4" placeholder="粘贴实际运行结果、页面文案、代码/文章路径（例如 /Users/ma/aa/code/...），或直接粘贴/上传截图..."></textarea>
+
+              <div class="verify-image-bar">
+                <input id="verify-image-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple class="hidden" />
+                <button id="btn-pick-verify-images" class="btn btn-ghost btn-sm" type="button">+ 上传产品截图（最多 3 张）</button>
+                <span class="verify-image-tip">支持 PNG / JPG / WebP / GIF，也可直接在输入框里粘贴截图</span>
+              </div>
+              <div id="verify-image-previews" class="verify-image-previews hidden"></div>
+
+              <div class="input-toolbar" style="margin-top:10px;">
+                <button id="btn-run-verify" class="btn btn-primary" type="button">开始验证实际成品</button>
+                <span id="verify-timer" class="timer-text hidden">已用 0 秒...</span>
+              </div>
+              <div id="verify-error" class="error-banner hidden"></div>
+            </div>
+
+            <div id="verify-result-area" class="result-area hidden"></div>
+
+            <details id="verify-history-details" class="history-details hidden">
+              <summary>查看历次成品验证（<span id="verify-history-count">0</span> 次）</summary>
+              <div id="verify-history-list" class="history-list"></div>
+            </details>
+          </section>
         </div>
       </div>
     </main>

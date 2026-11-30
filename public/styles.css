@@ -1463,6 +1463,156 @@ textarea:focus, input:focus, select:focus {
   margin-bottom: 10px;
 }
 
+.verify-panel {
+  border-color: #d3cbb8;
+}
+
+.verify-image-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.verify-image-tip {
+  font-size: 12px;
+  color: var(--text-sub);
+}
+
+.verify-image-previews {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.verify-thumb-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px 4px 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #ffffff;
+  font-size: 12px;
+}
+
+.verify-thumb-item img {
+  width: 36px;
+  height: 36px;
+  object-fit: cover;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+}
+
+.verify-thumb-name {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-main);
+}
+
+.verify-thumb-remove {
+  border: none;
+  background: var(--bg-muted);
+  color: var(--text-main);
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.verify-thumb-remove:hover {
+  background: #e5d8c8;
+}
+
+.verify-actual-card {
+  background: #fffdf8;
+  border: 1px solid #dfd3b8;
+}
+
+.verify-actual-body {
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--text-main);
+  white-space: pre-wrap;
+}
+
+.verify-pick-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.verify-pick-card {
+  text-align: left;
+  font-family: inherit;
+  border: 1.5px solid #d9d1c2;
+  border-radius: 9px;
+  background: #ffffff;
+  padding: 10px 12px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
+}
+
+.verify-pick-card.is-alt {
+  border-color: #c7d9cc;
+  background: #f8fcfa;
+}
+
+.verify-pick-card:hover {
+  border-color: #9b886c;
+  background: #fcfaf5;
+}
+
+.verify-pick-card.selected {
+  border: 2px solid var(--accent);
+  background: #fdf6f0;
+  box-shadow: 0 0 0 1px rgba(196, 94, 34, 0.14);
+}
+
+.verify-pick-card.selected .product-card-pick {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.verify-pick-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.verify-pick-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.verify-pick-meta {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-sub);
+}
+
+.verify-alt-summary {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-main);
+}
+
+.verify-empty-note {
+  font-size: 12.5px;
+  color: var(--text-sub);
+}
+
 @media (max-width: 1080px) {
   .app-shell {
     grid-template-columns: 1fr;

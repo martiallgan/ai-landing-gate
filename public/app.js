@@ -9,6 +9,12 @@ const state = {
   auditBusy: false,
   replyBusy: false,
   chatBusy: false,
+  verifyBusy: false,
+  verifyReplyBusy: false,
+  verifyImages: [],
+  selectedVerifyId: null,
+  selectedVerifyImprovementIds: [],
+  selectedVerifyAlternativeIds: [],
   selectedPreviewVersionId: null,
   selectedPreviewId: null,
   selectedDecisionId: null,
@@ -1092,6 +1098,7 @@ function renderWorkspace() {
   renderLatestAuditResult(task);
   renderAuditHistory(task);
   renderTaskChat(task);
+  renderVerifyArea(task);
 
   if (task.currentPrompt && !el('audit-prompt-sent').value.trim()) {
     el('audit-prompt-sent').value = task.currentPrompt;
@@ -1148,13 +1155,20 @@ function selectTask(taskId) {
   state.selectedPreviewId = null;
   state.selectedDecisionId = null;
   state.selectedDecisionAuditId = null;
+  state.verifyImages = [];
+  state.selectedVerifyId = null;
+  state.selectedVerifyImprovementIds = [];
+  state.selectedVerifyAlternativeIds = [];
   const task = getActiveTask();
   el('gate-error').classList.add('hidden');
   el('audit-error').classList.add('hidden');
   el('chat-error').classList.add('hidden');
+  if (el('verify-error')) el('verify-error').classList.add('hidden');
   el('goal-input').value = getTaskDraftText(task);
   el('audit-reply-input').value = task?.latestPreview?.aiReply || task?.audits?.[task.audits.length - 1]?.aiReply || '';
   el('chat-input').value = '';
+  if (el('verify-artifact-input')) el('verify-artifact-input').value = '';
+  renderVerifyImagePreviews();
   el('audit-prompt-sent').value = task?.currentPrompt || '';
   renderTaskList();
   renderWorkspace();
@@ -1613,6 +1627,23 @@ function bindEvents() {
     }
   });
 
+  el('btn-pick-verify-images').addEventListener('click', () => el('verify-image-input').click());
+  el('verify-image-input').addEventListener('change', (e) => {
+    addVerifyImageFiles(e.target.files);
+    e.target.value = '';
+  });
+  el('verify-artifact-input').addEventListener('paste', (e) => {
+    const items = Array.from(e.clipboardData?.items || []);
+    const imgFiles = items
+      .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
+      .map((item) => item.getAsFile())
+      .filter(Boolean);
+    if (imgFiles.length > 0) {
+      addVerifyImageFiles(imgFiles);
+    }
+  });
+  el('btn-run-verify').addEventListener('click', handleRunVerify);
+
   el('ai-source-chips').querySelectorAll('.chip').forEach((chip) => {
     chip.addEventListener('click', () => {
       el('ai-source-chips').querySelectorAll('.chip').forEach((c) => c.classList.remove('active'));
@@ -1683,6 +1714,441 @@ async function handleClearChat() {
     showToast('已清空这段对话');
   } catch (err) {
     showToast(err.message);
+  }
+}
+
+function renderVerifyImagePreviews() {
+  const container = el('verify-image-previews');
+  if (!container) return;
+  if (!Array.isArray(state.verifyImages) || state.verifyImages.length === 0) {
+    container.classList.add('hidden');
+    container.innerHTML = '';
+    return;
+  }
+  container.innerHTML = state.verifyImages
+    .map(
+      (img, idx) => `
+      <div class="verify-thumb-item">
+        <img src="${img.dataUrl}" alt="${escapeHtml(img.name)}" />
+        <span class="verify-thumb-name" title="${escapeHtml(img.name)}">${escapeHtml(img.name)}</span>
+        <button type="button" class="verify-thumb-remove" data-img-idx="${idx}" aria-label="移除截图">×</button>
+      </div>
+    `
+    )
+    .join('');
+  container.classList.remove('hidden');
+
+  container.querySelectorAll('.verify-thumb-remove').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = Number(btn.dataset.imgIdx);
+      state.verifyImages.splice(idx, 1);
+      renderVerifyImagePreviews();
+    });
+  });
+}
+
+function addVerifyImageFiles(fileList) {
+  const files = Array.from(fileList || []).filter((f) => f && f.type && f.type.startsWith('image/'));
+  if (files.length === 0) return;
+
+  for (const file of files) {
+    if (state.verifyImages.length >= 3) {
+      showToast('最多一次上传 3 张产品截图');
+      break;
+    }
+    if (file.size > 4.5 * 1024 * 1024) {
+      showToast(`「${file.name || '截图'}」超过 4.5MB，请换一张小点的图`);
+      continue;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result !== 'string') return;
+      if (state.verifyImages.length >= 3) return;
+      state.verifyImages.push({
+        name: file.name || `粘贴截图_${state.verifyImages.length + 1}.png`,
+        dataUrl: reader.result
+      });
+      renderVerifyImagePreviews();
+    };
+    reader.readAsDataURL(file);
+  }
+}
+
+function renderVerifyReplyOutputBlock(verification, aiSource = '对方 AI') {
+  const replies = Array.isArray(verification?.replies) ? verification.replies : [];
+  if (replies.length === 0) return '';
+
+  const latestReply = replies[replies.length - 1];
+  const rr = latestReply.result || {};
+  const whyList = Array.isArray(rr.whyThisWorks) && rr.whyThisWorks.length > 0
+    ? `<div class="kv-line" style="margin-top:8px;"><strong>这段话堵住了哪些漏洞：</strong></div>
+       <ul class="plain-list">${rr.whyThisWorks.map((w) => `<li>${escapeHtml(w)}</li>`).join('')}</ul>`
+    : '';
+  const nextChecks = Array.isArray(rr.whatToCheckNext) && rr.whatToCheckNext.length > 0
+    ? `<div class="kv-line" style="margin-top:8px;"><strong>发过去后，下一轮重点盯哪几件事：</strong></div>
+       <ul class="plain-list">${rr.whatToCheckNext.map((c) => `<li>${escapeHtml(c)}</li>`).join('')}</ul>`
+    : '';
+
+  const olderHtml = replies.length > 1
+    ? `<details class="history-details" style="margin-top:10px;">
+        <summary>查看之前生成的 ${replies.length - 1} 版返工话术</summary>
+        <div class="history-list">
+          ${replies
+            .slice(0, -1)
+            .reverse()
+            .map(
+              (rep, idx) => `
+              <div class="history-entry">
+                <div class="history-entry-head">
+                  <span>第 ${replies.length - 1 - idx} 版</span>
+                  <span>${formatTime(rep.createdAt)}</span>
+                </div>
+                <div style="white-space:pre-wrap;">${escapeHtml(rep.result?.replyToAi || '')}</div>
+              </div>
+            `
+            )
+            .join('')}
+        </div>
+      </details>`
+    : '';
+
+  return `
+    <div class="reply-output-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+        <strong style="font-size:14px;">按勾选问题写好的返工话术（直接发给 ${escapeHtml(aiSource)}）</strong>
+        <button type="button" class="btn btn-accent btn-sm" id="btn-copy-verify-reply">一键复制发给对方 AI</button>
+      </div>
+      <div class="kv-line" style="color:var(--text-sub);margin-bottom:8px;">
+        <strong>改进思路：</strong>${escapeHtml(rr.commandStrategy || '')}${latestReply.durationMs ? `（耗时 ${(latestReply.durationMs / 1000).toFixed(1)}s）` : ''}
+      </div>
+      <div class="prompt-box" id="verify-command-reply-text">${escapeHtml(rr.replyToAi || '')}</div>
+      ${whyList}
+      ${nextChecks}
+      ${olderHtml}
+    </div>
+  `;
+}
+
+function renderVerifyArea(task) {
+  const area = el('verify-result-area');
+  const histDetails = el('verify-history-details');
+  const histList = el('verify-history-list');
+  const histCount = el('verify-history-count');
+  if (!area) return;
+
+  const verifications = Array.isArray(task.verifications) ? task.verifications : [];
+  if (verifications.length === 0) {
+    area.classList.add('hidden');
+    area.innerHTML = '';
+    if (histDetails) histDetails.classList.add('hidden');
+    return;
+  }
+
+  const latest = verifications[verifications.length - 1];
+  const r = latest.result || {};
+  const audits = Array.isArray(task.audits) ? task.audits : [];
+  const latestAudit = audits.length > 0 ? audits[audits.length - 1] : null;
+  const aiSource = latestAudit?.aiSource || '对方 AI';
+
+  if (state.selectedVerifyId !== latest.id) {
+    state.selectedVerifyId = latest.id;
+    const replies = Array.isArray(latest.replies) ? latest.replies : [];
+    const lastRep = replies.length > 0 ? replies[replies.length - 1] : null;
+    if (lastRep) {
+      state.selectedVerifyImprovementIds = (lastRep.selectedImprovements || []).map((x) => x.id).filter(Boolean);
+      state.selectedVerifyAlternativeIds = (lastRep.selectedAlternatives || []).map((x) => x.id).filter(Boolean);
+    } else {
+      state.selectedVerifyImprovementIds = [];
+      state.selectedVerifyAlternativeIds = [];
+    }
+  }
+
+  const imgCount = Array.isArray(latest.imageNames) ? latest.imageNames.length : 0;
+  const imgPill = imgCount > 0
+    ? `<span class="files-read-pill" title="${escapeHtml(latest.imageNames.join(', '))}">已看 ${imgCount} 张截图</span>`
+    : '';
+
+  const pros = Array.isArray(r.pros) ? r.pros : [];
+  const cons = Array.isArray(r.cons) ? r.cons : [];
+  const improvements = Array.isArray(r.improvements) ? r.improvements : [];
+  const alternatives = Array.isArray(r.alternatives) ? r.alternatives : [];
+
+  const impsHtml = improvements.length > 0
+    ? `<div class="verify-pick-list">
+        ${improvements
+          .map((imp) => {
+            const isSel = state.selectedVerifyImprovementIds.includes(imp.id);
+            return `
+              <button type="button" class="verify-pick-card ${isSel ? 'selected' : ''}" data-imp-id="${escapeHtml(imp.id)}" aria-pressed="${isSel ? 'true' : 'false'}">
+                <div class="verify-pick-head">
+                  <span class="verify-pick-title">${escapeHtml(imp.title || '')}</span>
+                  <span class="product-card-pick">${isSel ? '✓ 已勾选' : '点选加入返工'}</span>
+                </div>
+                <div class="verify-pick-meta"><strong>为什么得改：</strong>${escapeHtml(imp.why || '')}</div>
+                <div class="verify-pick-meta"><strong>怎么改：</strong>${escapeHtml(imp.howToFix || '')}</div>
+              </button>
+            `;
+          })
+          .join('')}
+      </div>`
+    : '<div class="verify-empty-note">目前没发现非改不可的大问题。</div>';
+
+  const altsHtml = alternatives.length > 0
+    ? `<div class="verify-pick-list" style="margin-top:8px;">
+        ${alternatives
+          .map((alt) => {
+            const isSel = state.selectedVerifyAlternativeIds.includes(alt.id);
+            return `
+              <button type="button" class="verify-pick-card is-alt ${isSel ? 'selected' : ''}" data-alt-id="${escapeHtml(alt.id)}" aria-pressed="${isSel ? 'true' : 'false'}">
+                <div class="verify-pick-head">
+                  <span class="verify-pick-title">替代方案：${escapeHtml(alt.title || '')}</span>
+                  <span class="product-card-pick">${isSel ? '✓ 改用这版' : '点选改用此方案'}</span>
+                </div>
+                <div class="verify-pick-meta"><strong>做出来的样子：</strong>${escapeHtml(alt.whatItLooksLike || '')}</div>
+                <div class="verify-pick-meta"><strong>比现在强在哪：</strong>${escapeHtml(alt.whyBetter || '')}</div>
+                <div class="verify-pick-meta"><strong>需要付出的代价：</strong>${escapeHtml(alt.tradeoff || '')}</div>
+              </button>
+            `;
+          })
+          .join('')}
+      </div>`
+    : '';
+
+  const replyOutputHtml = renderVerifyReplyOutputBlock(latest, aiSource);
+
+  area.innerHTML = `
+    <div class="block-card verify-actual-card">
+      <div style="margin-bottom:6px;">
+        <span class="verdict-tag">${escapeHtml(r.verdictLabel || '已验证')}${latest.durationMs ? ` · 耗时 ${(latest.durationMs / 1000).toFixed(1)}s` : ''}</span>${renderFilesReadPill(latest.filesRead)}${imgPill}
+      </div>
+      <h3>产品实际长什么样</h3>
+      <div class="verify-actual-body">${escapeHtml(r.actualProductLook || '')}</div>
+    </div>
+
+    <div class="block-card">
+      <h3>实际优势与劣势</h3>
+      <div class="pros-cons-grid">
+        <div class="pros-box">
+          <h4>优势（做得好的地方）</h4>
+          ${
+            pros.length > 0
+              ? `<ul class="plain-list">${pros.map((p) => `<li>${escapeHtml(p)}</li>`).join('')}</ul>`
+              : '<div class="verify-empty-note">暂无明显优势</div>'
+          }
+        </div>
+        <div class="cons-box">
+          <h4>劣势（短板或隐患）</h4>
+          ${
+            cons.length > 0
+              ? `<ul class="plain-list">${cons.map((c) => `<li>${escapeHtml(c)}</li>`).join('')}</ul>`
+              : '<div class="verify-empty-note">暂无明显短板</div>'
+          }
+        </div>
+      </div>
+    </div>
+
+    <div class="block-card">
+      <h3>需改进处（点选要让对方改的项）</h3>
+      ${impsHtml}
+    </div>
+
+    <div class="block-card">
+      <h3>有没有更好的替代方案</h3>
+      <div class="verify-alt-summary">${escapeHtml(r.alternativeSummary || (r.hasBetterAlternative ? '有更稳妥的替代做法，可点选切换。' : '当前做法已经足够贴合需求，不用另找替代方案。'))}</div>
+      ${altsHtml}
+    </div>
+
+    <div class="block-card decision-action-card">
+      <h3>按以上勾选，一键写返工/改进话术</h3>
+      <div class="form-row">
+        <label for="verify-custom-note">额外补充要求（选填，不勾选上面卡片也能单写这句）</label>
+        <textarea id="verify-custom-note" rows="2" placeholder="例如：保留现在的页面配色，只把列表间距调宽"></textarea>
+      </div>
+      <div class="input-toolbar" style="margin-top:10px;">
+        <button type="button" class="btn btn-accent" id="btn-generate-verify-reply">按勾选内容，写一条发给对方 AI 的改进话术</button>
+        <span id="verify-reply-timer" class="timer-text hidden">已用 0 秒...</span>
+      </div>
+      <div id="verify-reply-error" class="error-banner hidden" style="margin-top:8px;"></div>
+    </div>
+
+    ${replyOutputHtml}
+  `;
+  area.classList.remove('hidden');
+
+  area.querySelectorAll('.verify-pick-card[data-imp-id]').forEach((card) => {
+    card.addEventListener('click', () => {
+      const impId = card.dataset.impId;
+      if (!impId) return;
+      const idx = state.selectedVerifyImprovementIds.indexOf(impId);
+      if (idx === -1) state.selectedVerifyImprovementIds.push(impId);
+      else state.selectedVerifyImprovementIds.splice(idx, 1);
+      const isSel = idx === -1;
+      card.classList.toggle('selected', isSel);
+      card.setAttribute('aria-pressed', isSel ? 'true' : 'false');
+      const tag = card.querySelector('.product-card-pick');
+      if (tag) tag.textContent = isSel ? '✓ 已勾选' : '点选加入返工';
+    });
+  });
+
+  area.querySelectorAll('.verify-pick-card[data-alt-id]').forEach((card) => {
+    card.addEventListener('click', () => {
+      const altId = card.dataset.altId;
+      if (!altId) return;
+      const idx = state.selectedVerifyAlternativeIds.indexOf(altId);
+      if (idx === -1) state.selectedVerifyAlternativeIds.push(altId);
+      else state.selectedVerifyAlternativeIds.splice(idx, 1);
+      const isSel = idx === -1;
+      card.classList.toggle('selected', isSel);
+      card.setAttribute('aria-pressed', isSel ? 'true' : 'false');
+      const tag = card.querySelector('.product-card-pick');
+      if (tag) tag.textContent = isSel ? '✓ 改用这版' : '点选改用此方案';
+    });
+  });
+
+  const genVerifyReplyBtn = el('btn-generate-verify-reply');
+  if (genVerifyReplyBtn) {
+    genVerifyReplyBtn.addEventListener('click', () => handleGenerateVerifyReply(latest));
+  }
+
+  const copyVerifyBtn = el('btn-copy-verify-reply');
+  if (copyVerifyBtn) {
+    const replies = Array.isArray(latest.replies) ? latest.replies : [];
+    const text = replies[replies.length - 1]?.result?.replyToAi || '';
+    copyVerifyBtn.addEventListener('click', () => copyText(text, '已复制返工改进话术'));
+  }
+
+  if (histDetails && histList && histCount) {
+    if (verifications.length <= 1) {
+      histDetails.classList.add('hidden');
+    } else {
+      histCount.textContent = String(verifications.length);
+      histList.innerHTML = [...verifications]
+        .reverse()
+        .map((v, idx) => {
+          const no = verifications.length - idx;
+          return `
+            <div class="history-entry">
+              <div class="history-entry-head">
+                <span>第 ${no} 次验证 · ${escapeHtml(v.result?.verdictLabel || '')}</span>
+                <span>${formatTime(v.createdAt)}</span>
+              </div>
+              <div>${escapeHtml(v.result?.actualProductLook || '')}</div>
+            </div>
+          `;
+        })
+        .join('');
+      histDetails.classList.remove('hidden');
+    }
+  }
+}
+
+async function handleRunVerify() {
+  const task = getActiveTask();
+  if (!task || state.verifyBusy) return;
+
+  const artifactText = el('verify-artifact-input').value.trim();
+  const images = state.verifyImages.map((img) => ({ name: img.name, dataUrl: img.dataUrl }));
+  const errBox = el('verify-error');
+  errBox.classList.add('hidden');
+
+  if (!artifactText && images.length === 0) {
+    errBox.textContent = '请先贴入成品内容/文件路径，或者上传一张产品截图再验证。';
+    errBox.classList.remove('hidden');
+    return;
+  }
+
+  state.verifyBusy = true;
+  el('btn-run-verify').disabled = true;
+  const stopTimer = startTimer(el('verify-timer'));
+
+  try {
+    const { task: updated } = await api(`/api/tasks/${encodeURIComponent(task.id)}/verify`, {
+      method: 'POST',
+      body: JSON.stringify({ artifactText, images })
+    });
+
+    const idx = state.tasks.findIndex((t) => t.id === updated.id);
+    if (idx !== -1) state.tasks[idx] = updated;
+    state.selectedVerifyId = null;
+    state.selectedVerifyImprovementIds = [];
+    state.selectedVerifyAlternativeIds = [];
+
+    renderTaskList();
+    renderWorkspace();
+    const resEl = el('verify-result-area');
+    if (resEl) resEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  } catch (err) {
+    errBox.textContent = err.message;
+    errBox.classList.remove('hidden');
+  } finally {
+    stopTimer();
+    state.verifyBusy = false;
+    el('btn-run-verify').disabled = false;
+  }
+}
+
+async function handleGenerateVerifyReply(verification) {
+  const task = getActiveTask();
+  if (!task || !verification || state.verifyReplyBusy) return;
+
+  const vr = verification.result || {};
+  const selectedImprovements = (vr.improvements || []).filter((imp) =>
+    state.selectedVerifyImprovementIds.includes(imp.id)
+  );
+  const selectedAlternatives = (vr.alternatives || []).filter((alt) =>
+    state.selectedVerifyAlternativeIds.includes(alt.id)
+  );
+  const customNote = el('verify-custom-note')?.value.trim() || '';
+  const errBox = el('verify-reply-error');
+  if (errBox) errBox.classList.add('hidden');
+
+  if (selectedImprovements.length === 0 && selectedAlternatives.length === 0 && !customNote) {
+    const msg = '请至少点选 1 条需改进处或替代方案，或在补充框里写一句要求。';
+    if (errBox) {
+      errBox.textContent = msg;
+      errBox.classList.remove('hidden');
+    } else {
+      showToast(msg);
+    }
+    return;
+  }
+
+  state.verifyReplyBusy = true;
+  const btn = el('btn-generate-verify-reply');
+  if (btn) btn.disabled = true;
+  const timerEl = el('verify-reply-timer');
+  const stopTimer = timerEl ? startTimer(timerEl) : () => {};
+
+  try {
+    const { task: updated } = await api(
+      `/api/tasks/${encodeURIComponent(task.id)}/verifications/${encodeURIComponent(verification.id)}/reply`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          selectedImprovements,
+          selectedAlternatives,
+          customNote
+        })
+      }
+    );
+
+    const idx = state.tasks.findIndex((t) => t.id === updated.id);
+    if (idx !== -1) state.tasks[idx] = updated;
+    renderTaskList();
+    renderWorkspace();
+    showToast('已写好返工改进话术');
+  } catch (err) {
+    if (errBox) {
+      errBox.textContent = err.message;
+      errBox.classList.remove('hidden');
+    } else {
+      showToast(err.message);
+    }
+  } finally {
+    stopTimer();
+    state.verifyReplyBusy = false;
+    const latestBtn = el('btn-generate-verify-reply');
+    if (latestBtn) latestBtn.disabled = false;
   }
 }
 

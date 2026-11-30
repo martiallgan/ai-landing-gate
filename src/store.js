@@ -180,6 +180,7 @@ export function createStore({ dataDir, codexDefaults = {} }) {
       antiDriftChecks: [],
       intakeHistory: [],
       audits: [],
+      verifications: [],
       chatMessages: [],
       draftInput: typeof initialInput === 'string' ? initialInput : ''
     };
@@ -558,6 +559,96 @@ export function createStore({ dataDir, codexDefaults = {} }) {
     return next;
   }
 
+  /**
+   * 为指定任务保存一轮「成品验证」记录（只存图片文件名与结构化结果，不存 base64）。
+   */
+  function appendVerification(id, {
+    artifactText = '',
+    imageNames = [],
+    filesRead = [],
+    result,
+    durationMs
+  }) {
+    const tasks = loadTasks();
+    const index = tasks.findIndex((item) => item.id === id);
+    if (index === -1) return null;
+
+    const current = tasks[index];
+    const timestamp = nowIso();
+    const verification = {
+      id: crypto.randomUUID(),
+      createdAt: timestamp,
+      durationMs: Number.isFinite(durationMs) ? durationMs : 0,
+      artifactText: typeof artifactText === 'string' ? artifactText : '',
+      imageNames: Array.isArray(imageNames) ? imageNames : [],
+      filesRead: Array.isArray(filesRead) ? filesRead : [],
+      result,
+      replies: []
+    };
+
+    const existing = Array.isArray(current.verifications) ? current.verifications : [];
+    const next = {
+      ...current,
+      updatedAt: timestamp,
+      verifications: [...existing, verification]
+    };
+
+    tasks[index] = next;
+    saveTasks(tasks);
+    return { task: next, verification };
+  }
+
+  /**
+   * 为指定成品验证记录追加生成的“返工/改进话术”。
+   */
+  function appendVerificationReply(taskId, verifyId, {
+    selectedImprovements = [],
+    selectedAlternatives = [],
+    customNote = '',
+    filesRead = [],
+    result,
+    durationMs
+  }) {
+    const tasks = loadTasks();
+    const taskIndex = tasks.findIndex((item) => item.id === taskId);
+    if (taskIndex === -1) return null;
+
+    const currentTask = tasks[taskIndex];
+    const verifications = Array.isArray(currentTask.verifications) ? [...currentTask.verifications] : [];
+    const verifyIndex = verifications.findIndex((v) => v.id === verifyId);
+    if (verifyIndex === -1) return null;
+
+    const timestamp = nowIso();
+    const reply = {
+      id: crypto.randomUUID(),
+      createdAt: timestamp,
+      durationMs: Number.isFinite(durationMs) ? durationMs : 0,
+      selectedImprovements: Array.isArray(selectedImprovements) ? selectedImprovements : [],
+      selectedAlternatives: Array.isArray(selectedAlternatives) ? selectedAlternatives : [],
+      customNote: typeof customNote === 'string' ? customNote : '',
+      filesRead: Array.isArray(filesRead) ? filesRead : [],
+      result
+    };
+
+    const currentVerify = verifications[verifyIndex];
+    const existingReplies = Array.isArray(currentVerify.replies) ? currentVerify.replies : [];
+    const updatedVerify = {
+      ...currentVerify,
+      replies: [...existingReplies, reply]
+    };
+    verifications[verifyIndex] = updatedVerify;
+
+    const nextTask = {
+      ...currentTask,
+      updatedAt: timestamp,
+      verifications
+    };
+
+    tasks[taskIndex] = nextTask;
+    saveTasks(tasks);
+    return { task: nextTask, verification: updatedVerify, reply };
+  }
+
   return {
     getSettings,
     updateSettings,
@@ -572,6 +663,8 @@ export function createStore({ dataDir, codexDefaults = {} }) {
     appendAuditRound,
     appendAuditReply,
     appendChatTurn,
-    clearChatHistory
+    clearChatHistory,
+    appendVerification,
+    appendVerificationReply
   };
 }

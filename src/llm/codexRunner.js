@@ -147,7 +147,7 @@ function validateAgainstSchema(data, schemaPath) {
 /**
  * 构建 codex exec 参数列表（隔离全局 hooks/MCP/plugins，保留系统代理支持）。
  */
-export function buildCodexExecArgs({ emptyCwd, schemaPath, outPath, settings = {} }) {
+export function buildCodexExecArgs({ emptyCwd, schemaPath, outPath, imagePaths = [], settings = {} }) {
   const args = [
     'exec',
     '-C',
@@ -166,6 +166,14 @@ export function buildCodexExecArgs({ emptyCwd, schemaPath, outPath, settings = {
 
   if (settings.serviceTier && String(settings.serviceTier).trim()) {
     args.push('-c', `service_tier=${JSON.stringify(String(settings.serviceTier).trim())}`);
+  }
+
+  if (Array.isArray(imagePaths)) {
+    for (const imgPath of imagePaths) {
+      if (typeof imgPath === 'string' && imgPath.trim()) {
+        args.push('-i', imgPath.trim());
+      }
+    }
   }
 
   args.push(
@@ -191,6 +199,7 @@ export function buildCodexExecArgs({ emptyCwd, schemaPath, outPath, settings = {
 export async function runCodexStructured({
   prompt,
   schemaPath,
+  imagePaths = [],
   settings = {},
   dataDir,
   timeoutMs
@@ -211,6 +220,7 @@ export async function runCodexStructured({
     emptyCwd,
     schemaPath,
     outPath,
+    imagePaths,
     settings
   });
 

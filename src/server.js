@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -8,7 +9,9 @@ import {
   buildPreviewPrompt,
   buildAuditPrompt,
   buildReplyCommandPrompt,
-  buildTaskChatPrompt
+  buildTaskChatPrompt,
+  buildVerifyPrompt,
+  buildVerifyReplyPrompt
 } from './prompts.js';
 import { loadLocalFileContext } from './fileContext.js';
 import {
@@ -23,7 +26,9 @@ const PROJECT_ROOT = path.resolve(__dirname, '..');
 const PUBLIC_DIR = path.join(PROJECT_ROOT, 'public');
 const SCHEMAS_DIR = path.join(PROJECT_ROOT, 'schemas');
 
-const MAX_BODY_BYTES = 2 * 1024 * 1024;
+const MAX_BODY_BYTES = 15 * 1024 * 1024;
+const MAX_VERIFY_IMAGES = 3;
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -58,7 +63,7 @@ function readJsonBody(req) {
     req.on('data', (chunk) => {
       total += chunk.length;
       if (total > MAX_BODY_BYTES) {
-        reject(new HttpError(413, '请求内容过大，请控制在 2MB 以内'));
+        reject(new HttpError(413, '请求内容过大，请控制在 15MB 以内'));
         req.destroy();
         return;
       }
@@ -129,8 +134,8 @@ export function createApp({
 } = {}) {
   const codexDefaults = resolveCodexDefaults();
   const activeStore = store || createStore({ dataDir, codexDefaults });
-  const activeRunner = runner || (({ prompt, schemaPath, settings }) =>
-    runCodexStructured({ prompt, schemaPath, settings, dataDir })
+  const activeRunner = runner || (({ prompt, schemaPath, imagePaths, settings }) =>
+    runCodexStructured({ prompt, schemaPath, imagePaths, settings, dataDir })
   );
   const activeHealthCheck = healthCheck || checkCodexHealth;
 
@@ -139,6 +144,58 @@ export function createApp({
   const auditSchemaPath = path.join(SCHEMAS_DIR, 'audit.schema.json');
   const replySchemaPath = path.join(SCHEMAS_DIR, 'reply.schema.json');
   const chatSchemaPath = path.join(SCHEMAS_DIR, 'chat.schema.json');
+  const verifySchemaPath = path.join(SCHEMAS_DIR, 'verify.schema.json');
+
+  function materializeUploadedImages(rawImages) {
+    if (!Array.isArray(rawImages) || rawImages.length === 0) {
+      return { imagePaths: [], imageNames: [], cleanup: () => {} };
+    }
+    if (rawImages.length > MAX_VERIFY_IMAGES) {
+      throw new HttpError(400, `最多一次上传 ${MAX_VERIFY_IMAGES} 张产品截图`);
+    }
+    const tmpDir = path.join(dataDir, '.tmp-runs');
+    fs.mkdirSync(tmpDir, { recursive: true });
+    const imagePaths = [];
+    const imageNames = [];
+
+    const cleanup = () => {
+      for (const p of imagePaths) {
+        try {
+          if (fs.existsSync(p)) fs.unlinkSync(p);
+        } catch {
+          // 忽略临时截图清理异常
+        }
+      }
+    };
+
+    try {
+      rawImages.forEach((item, idx) => {
+        if (!item || typeof item !== 'object' || typeof item.dataUrl !== 'string') {
+          throw new HttpError(400, '截图格式无效，请重新选择图片');
+        }
+        const match = item.dataUrl.match(/^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=]+)$/);
+        if (!match) {
+          throw new HttpError(400, '仅支持 PNG / JPG / WebP / GIF 格式的图片');
+        }
+        const ext = match[1] === 'jpeg' ? 'jpg' : match[1];
+        const buf = Buffer.from(match[2], 'base64');
+        if (buf.length === 0 || buf.length > MAX_IMAGE_BYTES) {
+          throw new HttpError(400, '单张截图请控制在 5MB 以内');
+        }
+        const filePath = path.join(tmpDir, `verify-img-${crypto.randomUUID()}.${ext}`);
+        fs.writeFileSync(filePath, buf);
+        imagePaths.push(filePath);
+        const safeName = typeof item.name === 'string' && item.name.trim()
+          ? item.name.trim().slice(0, 80)
+          : `截图_${idx + 1}.${ext}`;
+        imageNames.push(safeName);
+      });
+      return { imagePaths, imageNames, cleanup };
+    } catch (err) {
+      cleanup();
+      throw err;
+    }
+  }
 
   async function handleApi(req, res, pathname) {
     const method = req.method || 'GET';
@@ -570,6 +627,125 @@ export function createApp({
         sendJson(res, 200, saved);
         return;
       }
+    }
+
+    const verifyMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/verify$/);
+    if (method === 'POST' && verifyMatch) {
+      const taskId = decodeURIComponent(verifyMatch[1]);
+      const task = activeStore.getTask(taskId);
+      if (!task) {
+        throw new HttpError(404, '找不到这条任务，请刷新或新建');
+      }
+
+      const body = await readJsonBody(req);
+      const artifactText = typeof body.artifactText === 'string' ? body.artifactText.trim() : '';
+      const rawImages = Array.isArray(body.images) ? body.images : [];
+      if (!artifactText && rawImages.length === 0) {
+        throw new HttpError(400, '请先贴入成品内容/文件路径，或者上传一张产品截图再验证');
+      }
+
+      const settings = activeStore.getSettings();
+      const fileContext = loadLocalFileContext([
+        artifactText,
+        task.draftInput,
+        task.anchor?.realGoal,
+        task.anchor?.doneCriteria,
+        ...(task.anchor?.hardBoundaries || [])
+      ]);
+
+      const { imagePaths, imageNames, cleanup } = materializeUploadedImages(rawImages);
+      try {
+        const prompt = buildVerifyPrompt({
+          task,
+          artifactText,
+          imageCount: imagePaths.length,
+          fileContext,
+          settings
+        });
+
+        const { data: result, durationMs } = await activeRunner({
+          kind: 'verify',
+          prompt,
+          schemaPath: verifySchemaPath,
+          imagePaths,
+          settings
+        });
+
+        const saved = activeStore.appendVerification(taskId, {
+          artifactText,
+          imageNames,
+          filesRead: fileContext.filesRead,
+          result,
+          durationMs
+        });
+
+        sendJson(res, 200, saved);
+        return;
+      } finally {
+        cleanup();
+      }
+    }
+
+    const verifyReplyMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/verifications\/([^/]+)\/reply$/);
+    if (method === 'POST' && verifyReplyMatch) {
+      const taskId = decodeURIComponent(verifyReplyMatch[1]);
+      const verifyId = decodeURIComponent(verifyReplyMatch[2]);
+      const task = activeStore.getTask(taskId);
+      if (!task) {
+        throw new HttpError(404, '找不到这条任务，请刷新或新建');
+      }
+      const verification = (task.verifications || []).find((v) => v.id === verifyId);
+      if (!verification) {
+        throw new HttpError(404, '找不到对应的成品验证记录，请先执行验证');
+      }
+
+      const body = await readJsonBody(req);
+      const selectedImprovements = Array.isArray(body.selectedImprovements) ? body.selectedImprovements : [];
+      const selectedAlternatives = Array.isArray(body.selectedAlternatives) ? body.selectedAlternatives : [];
+      const customNote = typeof body.customNote === 'string' ? body.customNote.trim() : '';
+
+      if (selectedImprovements.length === 0 && selectedAlternatives.length === 0 && !customNote) {
+        throw new HttpError(400, '请至少勾选 1 条需改进处、改用替代方案，或写一句补充要求');
+      }
+
+      const settings = activeStore.getSettings();
+      const fileContext = loadLocalFileContext([
+        verification.artifactText,
+        customNote,
+        task.draftInput,
+        task.anchor?.realGoal,
+        task.anchor?.doneCriteria,
+        ...(task.anchor?.hardBoundaries || [])
+      ]);
+
+      const prompt = buildVerifyReplyPrompt({
+        task,
+        verification,
+        selectedImprovements,
+        selectedAlternatives,
+        customNote,
+        fileContext,
+        settings
+      });
+
+      const { data: result, durationMs } = await activeRunner({
+        kind: 'verify_reply',
+        prompt,
+        schemaPath: replySchemaPath,
+        settings
+      });
+
+      const saved = activeStore.appendVerificationReply(taskId, verifyId, {
+        selectedImprovements,
+        selectedAlternatives,
+        customNote,
+        filesRead: fileContext.filesRead,
+        result,
+        durationMs
+      });
+
+      sendJson(res, 200, saved);
+      return;
     }
 
     const taskMatch = pathname.match(/^\/api\/tasks\/([^/]+)$/);
