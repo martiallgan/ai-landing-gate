@@ -1,0 +1,79 @@
+{
+  "type": "object",
+  "properties": {
+    "taskTitle": { "type": "string" },
+    "decision": {
+      "type": "string",
+      "enum": ["ready", "need_clarify", "objection_block"]
+    },
+    "decisionHeadline": { "type": "string" },
+    "plainSummary": { "type": "string" },
+    "anchor": {
+      "type": "object",
+      "properties": {
+        "realGoal": { "type": "string" },
+        "doneCriteria": { "type": "string" },
+        "hardBoundaries": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      },
+      "required": ["realGoal", "doneCriteria", "hardBoundaries"],
+      "additionalProperties": false
+    },
+    "objections": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "userIdea": { "type": "string" },
+          "whyItHurtsLanding": { "type": "string" },
+          "whatAiWouldDoWrong": { "type": "string" },
+          "betterDirection": { "type": "string" }
+        },
+        "required": [
+          "userIdea",
+          "whyItHurtsLanding",
+          "whatAiWouldDoWrong",
+          "betterDirection"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "clarifyingQuestions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "question": { "type": "string" },
+          "whyItMatters": { "type": "string" },
+          "options": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "multiSelect": { "type": "boolean" },
+          "inputPlaceholder": { "type": "string" }
+        },
+        "required": ["question", "whyItMatters", "options", "multiSelect", "inputPlaceholder"],
+        "additionalProperties": false
+      }
+    },
+    "promptForAi": { "type": "string" },
+    "antiDriftChecks": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  },
+  "required": [
+    "taskTitle",
+    "decision",
+    "decisionHeadline",
+    "plainSummary",
+    "anchor",
+    "objections",
+    "clarifyingQuestions",
+    "promptForAi",
+    "antiDriftChecks"
+  ],
+  "additionalProperties": false
+}

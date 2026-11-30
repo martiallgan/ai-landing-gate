@@ -1,0 +1,84 @@
+{
+  "type": "object",
+  "properties": {
+    "taskTitle": { "type": "string" },
+    "verdict": {
+      "type": "string",
+      "enum": [
+        "landing",
+        "mixed",
+        "deliverable_theater",
+        "emotion_appeasement"
+      ]
+    },
+    "verdictLabel": { "type": "string" },
+    "oneLineConclusion": { "type": "string" },
+    "recommendedOptionId": { "type": "string" },
+    "decisionOptions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "title": { "type": "string" },
+          "isRecommended": { "type": "boolean" },
+          "whatYouDoNext": { "type": "string" },
+          "tradeoff": { "type": "string" },
+          "commandFocus": { "type": "string" }
+        },
+        "required": [
+          "id",
+          "title",
+          "isRecommended",
+          "whatYouDoNext",
+          "tradeoff",
+          "commandFocus"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "keyIssues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "issue": { "type": "string" },
+          "whyItMatters": { "type": "string" },
+          "fixDirection": { "type": "string" }
+        },
+        "required": ["issue", "whyItMatters", "fixDirection"],
+        "additionalProperties": false
+      }
+    },
+    "suggestionBreakdowns": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "suggestion": { "type": "string" },
+          "plainMeaning": { "type": "string" },
+          "verdict": {
+            "type": "string",
+            "enum": ["保留", "修改", "否掉"]
+          },
+          "reason": { "type": "string" }
+        },
+        "required": ["suggestion", "plainMeaning", "verdict", "reason"],
+        "additionalProperties": false
+      }
+    },
+    "userBlindSpotNote": { "type": "string" }
+  },
+  "required": [
+    "taskTitle",
+    "verdict",
+    "verdictLabel",
+    "oneLineConclusion",
+    "recommendedOptionId",
+    "decisionOptions",
+    "keyIssues",
+    "suggestionBreakdowns",
+    "userBlindSpotNote"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,639 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createStore } from '../src/store.js';
+import {
+  buildGatePrompt,
+  buildPreviewPrompt,
+  buildAuditPrompt,
+  buildReplyCommandPrompt,
+  buildTaskChatPrompt
+} from '../src/prompts.js';
+import { buildCodexExecArgs } from '../src/llm/codexRunner.js';
+import { createApp } from '../src/server.js';
+import {
+  extractLocalPaths,
+  loadLocalFileContext,
+  isSensitivePath
+} from '../src/fileContext.js';
+
+const PROJECT_ROOT = path.resolve(import.meta.dirname, '..');
+const FORBIDDEN_BUZZWORDS = [
+  '赋能',
+  '抓手',
+  '闭环',
+  '全方位',
+  '多维度',
+  '显著提升',
+  '综合考虑',
+  '值得注意的是',
+  '总的来说'
+];
+
+function assertStrictSchemaNode(node, loc) {
+  if (!node || typeof node !== 'object') return;
+  if (node.type === 'object') {
+    assert.equal(
+      node.additionalProperties,
+      false,
+      `${loc} 必须设置 additionalProperties: false`
+    );
+    const propKeys = Object.keys(node.properties || {}).sort();
+    const reqKeys = [...(node.required || [])].sort();
+    assert.deepEqual(reqKeys, propKeys, `${loc} 的 required 必须覆盖所有 properties`);
+    for (const [k, child] of Object.entries(node.properties || {})) {
+      assertStrictSchemaNode(child, `${loc}.${k}`);
+    }
+  }
+  if (node.type === 'array' && node.items) {
+    assertStrictSchemaNode(node.items, `${loc}[]`);
+  }
+}
+
+test('五份 JSON Schema 符合严格结构化输出规范', () => {
+  for (const name of [
+    'gate.schema.json',
+    'preview.schema.json',
+    'audit.schema.json',
+    'reply.schema.json',
+    'chat.schema.json'
+  ]) {
+    const schemaPath = path.join(PROJECT_ROOT, 'schemas', name);
+    const schema = JSON.parse(fs.readFileSync(schemaPath, 'utf8'));
+    assertStrictSchemaNode(schema, name);
+  }
+});
+
+test('提示词与界面文件不包含禁用空词', () => {
+  const filesToCheck = [
+    path.join(PROJECT_ROOT, 'public', 'index.html'),
+    path.join(PROJECT_ROOT, 'public', 'app.js'),
+    path.join(PROJECT_ROOT, 'README.md')
+  ];
+  for (const file of filesToCheck) {
+    const text = fs.readFileSync(file, 'utf8');
+    for (const word of FORBIDDEN_BUZZWORDS) {
+      assert.equal(
+        text.includes(word),
+        false,
+        `${path.basename(file)} 不应包含禁用空词「${word}」`
+      );
+    }
+  }
+});
+
+test('buildCodexExecArgs 正确隔离全局配置并保留代理参数', () => {
+  const args = buildCodexExecArgs({
+    emptyCwd: '/tmp/empty',
+    schemaPath: '/tmp/schema.json',
+    outPath: '/tmp/out.json',
+    settings: {
+      model: 'gpt-6.2-astra',
+      reasoningEffort: 'low',
+      serviceTier: 'priority'
+    }
+  });
+  assert.ok(args.includes('--ignore-user-config'));
+  assert.ok(args.includes('--ignore-rules'));
+  assert.ok(args.includes('features.respect_system_proxy=true'));
+  assert.ok(args.includes('model="gpt-6.2-astra"'));
+  assert.ok(args.includes('model_reasoning_effort="low"'));
+  assert.ok(args.includes('service_tier="priority"'));
+});
+
+test('store 需求确认状态、妥协更新及旧数据兼容持久化正常', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-store-'));
+  try {
+    const store1 = createStore({
+      dataDir: tmpDir,
+      codexDefaults: { model: 'gpt-test', serviceTier: 'priority' }
+    });
+    const created = store1.createTask({ title: '测试接口优化' });
+    assert.equal(created.anchorConfirmed, false);
+
+    const confirmed = store1.confirmAnchor(created.id, {
+      anchor: {
+        realGoal: '降低首页延迟',
+        doneCriteria: '打开首页 1 秒内出列表',
+        hardBoundaries: ['不删原有缓存']
+      },
+      confirmed: true
+    });
+    assert.equal(confirmed.anchorConfirmed, true);
+    assert.ok(confirmed.anchorConfirmedAt);
+
+    const { audit } = store1.appendAuditRound(created.id, {
+      aiSource: 'ChatGPT',
+      promptSent: '查慢原因',
+      aiReply: '把缓存全删掉重写架构',
+      durationMs: 900,
+      result: {
+        verdict: 'deliverable_theater',
+        verdictLabel: '只做表面成果',
+        oneLineConclusion: '绕开定位直接让重写，先停下并只测耗时',
+        recommendedOptionId: 'opt_1',
+        decisionOptions: [
+          {
+            id: 'opt_1',
+            title: '先只做耗时定位',
+            isRecommended: true,
+            whatYouDoNext: '先拿到每步耗时毫秒数，再决定改哪处',
+            tradeoff: '最稳不崩线上，只是晚一点才动代码',
+            commandFocus: '要求只给只读测量命令'
+          }
+        ],
+        keyIssues: [
+          {
+            issue: '没查慢在哪一步就写完整重构方案文档',
+            whyItMatters: '不知道瓶颈在哪，重写可能白干还弄崩线上',
+            fixDirection: '先只测各步耗时'
+          }
+        ],
+        suggestionBreakdowns: [
+          {
+            suggestion: '重写缓存架构',
+            plainMeaning: '让你把现在跑着的缓存全推掉重搭一套',
+            verdict: '否掉',
+            reason: '还没定位瓶颈前动主架构风险太高'
+          }
+        ],
+        userBlindSpotNote: ''
+      }
+    });
+
+    const replySaved = store1.appendAuditReply(created.id, audit.id, {
+      selectedOptions: [{ id: 'opt_1', title: '先只做耗时定位' }],
+      customRequirement: '明天中午交',
+      updatedAnchor: {
+        realGoal: '先定位首页慢在哪一步，允许先加一条日志',
+        doneCriteria: '拿到每步毫秒数',
+        hardBoundaries: ['不删原有缓存', '只加日志不改查询逻辑']
+      },
+      durationMs: 400,
+      result: {
+        commandStrategy: '按妥协后允许加日志的新需求指挥它',
+        replyToAi: '别写重构方案。按我新定下的要求：只加一句耗时日志，拿到各步骤毫秒数再说。',
+        whyThisWorks: ['否掉了重构文档', '用最新允许加日志的需求发指令'],
+        whatToCheckNext: ['看给的代码是不是只加了日志']
+      }
+    });
+
+    const store2 = createStore({ dataDir: tmpDir });
+    const reloaded = store2.getTask(created.id);
+    assert.equal(reloaded.anchor.realGoal, '先定位首页慢在哪一步，允许先加一条日志');
+    assert.equal(reloaded.audits[0].replies[0].confirmedAnchor.hardBoundaries.length, 2);
+    assert.equal(replySaved.audit.replies.length, 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('prompts 在未确认前分两步（先出猜测选项，再提出需求），确认后按最新需求写一条', () => {
+  const guessPrompt = buildGatePrompt({
+    task: {
+      anchorConfirmed: false,
+      anchor: { realGoal: '', doneCriteria: '', hardBoundaries: [] },
+      intakeHistory: []
+    },
+    stage: 'guess_options',
+    userInput: '对面 AI 让我重写整个数据库，我觉得太乱了想整理问题清单',
+    settings: { strictness: 'strict' }
+  });
+  assert.match(guessPrompt, /第 1 步/);
+  assert.match(guessPrompt, /禁止分析对面 AI 的任何建议/);
+  assert.match(guessPrompt, /禁止举例子解释/);
+  assert.match(guessPrompt, /promptForAi 必须为空字符串/);
+
+  const proposePrompt = buildGatePrompt({
+    task: {
+      anchorConfirmed: false,
+      anchor: { realGoal: '', doneCriteria: '', hardBoundaries: [] },
+      intakeHistory: []
+    },
+    stage: 'propose_need',
+    userInput: '问题 1：我选：「只找出先改哪一条」'
+  });
+  assert.match(proposePrompt, /第 2 步/);
+  assert.match(proposePrompt, /正式提出他的需求/);
+  assert.match(proposePrompt, /promptForAi 依然必须为空字符串/);
+
+  const draftPrompt = buildGatePrompt({
+    task: {
+      anchorConfirmed: true,
+      anchor: {
+        realGoal: '找出先改哪条问题',
+        doneCriteria: '只选 1 条并给出原话出处',
+        hardBoundaries: ['不删现有记录']
+      },
+      intakeHistory: []
+    },
+    mode: 'draft_prompt',
+    userInput: ''
+  });
+  assert.match(draftPrompt, /唯一一条/);
+  assert.match(draftPrompt, /找出先改哪条问题/);
+
+  const quickFirstPrompt = buildGatePrompt({
+    task: {
+      anchorConfirmed: false,
+      anchor: { realGoal: '', doneCriteria: '', hardBoundaries: [] },
+      intakeHistory: []
+    },
+    mode: 'quick_first_prompt',
+    userInput: '我想把周报工具的分析结果改短一点'
+  });
+  assert.match(quickFirstPrompt, /唯一一条/);
+  assert.match(quickFirstPrompt, /我想把周报工具的分析结果改短一点/);
+
+  const previewPrompt = buildPreviewPrompt({
+    task: { anchor: { realGoal: '', doneCriteria: '', hardBoundaries: [] } },
+    roughGoal: '我想把周报分析结果改得一眼就能看懂先改哪条',
+    promptSent: '帮我改周报工具',
+    aiReply: '把风险折叠进详情',
+    aiSource: 'ChatGPT'
+  });
+  assert.match(previewPrompt, /第 1 步：只对比两张产品样子/);
+  assert.match(previewPrompt, /aiVersion/);
+  assert.match(previewPrompt, /userVersion/);
+
+  const auditPrompt = buildAuditPrompt({
+    task: {
+      anchorConfirmed: false,
+      anchor: {
+        realGoal: '找出先改哪条问题',
+        doneCriteria: '只选 1 条并给出原话出处',
+        hardBoundaries: ['不删现有记录']
+      }
+    },
+    roughGoal: '把风险留在首改项旁边',
+    chosenSide: 'user',
+    productPreview: {
+      aiVersion: { headline: '折叠风险版', whatItLooksLike: '风险藏在详情里' },
+      userVersion: { headline: '风险常显版', whatItLooksLike: '首改项旁直接露风险' }
+    },
+    promptSent: '帮我选先改哪条',
+    aiReply: '我给你做一套全新的五步流程框架文档！',
+    aiSource: 'ChatGPT'
+  });
+  assert.match(auditPrompt, /recommendedOptionId/);
+  assert.match(auditPrompt, /keyIssues/);
+  assert.match(auditPrompt, /suggestionBreakdowns/);
+  assert.match(auditPrompt, /必须只有 1 项/);
+  assert.match(auditPrompt, /用户刚刚点选了：按你的需要做出来的产品样子/);
+  assert.match(auditPrompt, /禁止抠字眼/);
+  assert.match(auditPrompt, /严禁把“不读文件”/);
+
+  const replyPrompt = buildReplyCommandPrompt({
+    task: { anchor: { realGoal: '旧需求', doneCriteria: '', hardBoundaries: [] } },
+    confirmedAnchor: {
+      realGoal: '妥协后的新需求：先选出前 2 条高风险问题',
+      doneCriteria: '看到 2 条问题及依据',
+      hardBoundaries: ['不重整整个清单']
+    },
+    audit: {
+      aiSource: 'ChatGPT',
+      promptSent: '帮我选先改哪条',
+      aiReply: '给你五步流程框架',
+      result: {
+        keyIssues: [
+          {
+            issue: '五步流程框架',
+            whyItMatters: '还没按原记录挑具体问题，解决不了眼前选哪条',
+            fixDirection: '按原记录挑前 2 条'
+          }
+        ]
+      }
+    },
+    selectedOptions: [{ id: 'opt_1', title: '按妥协后新需求直接挑 2 条' }],
+    customRequirement: '只要大白话'
+  });
+  assert.match(replyPrompt, /妥协后的新需求：先选出前 2 条高风险问题/);
+  assert.match(replyPrompt, /五步流程框架/);
+
+  const legacyReplyPrompt = buildReplyCommandPrompt({
+    task: { anchor: { realGoal: '旧需求', doneCriteria: '', hardBoundaries: [] } },
+    confirmedAnchor: {
+      realGoal: '兼容旧格式需求',
+      doneCriteria: '看到旧格式被正确带入',
+      hardBoundaries: ['不删旧记录']
+    },
+    audit: {
+      aiSource: 'ChatGPT',
+      promptSent: '帮我选先改哪条',
+      aiReply: '给你旧版框架',
+      result: {
+        rejectedSurfaceDeliverables: [
+          {
+            whatAiProposed: '旧版五步框架',
+            skippedDirection: '还没按原记录挑具体问题',
+            rejectionReason: '表面成果'
+          }
+        ]
+      }
+    },
+    selectedOptions: [
+      {
+        id: 'opt_legacy',
+        title: '旧版选项',
+        whatUserGets: '直接拿到列表',
+        howToCommandAi: '要求按旧记录挑 1 条'
+      }
+    ],
+    customRequirement: ''
+  });
+  assert.match(legacyReplyPrompt, /旧版五步框架/);
+  assert.match(legacyReplyPrompt, /直接拿到列表/);
+  assert.match(legacyReplyPrompt, /要求按旧记录挑 1 条/);
+
+  const chatPrompt = buildTaskChatPrompt({
+    task: {
+      title: '梳理故事线',
+      anchorConfirmed: true,
+      anchor: {
+        realGoal: '讲短故事线',
+        doneCriteria: '保留因果',
+        hardBoundaries: ['不删纠偏']
+      },
+      latestPreview: {
+        result: {
+          aiVersion: { headline: '对面版', whatItLooksLike: '只给总结不留依据' },
+          userVersion: { headline: '你的版', whatItLooksLike: '每条纠偏都留依据' }
+        }
+      },
+      chatMessages: [{ userMessage: '先看哪段', assistantReply: '先看 T75' }]
+    },
+    message: '接下来怎么改'
+  });
+  assert.match(chatPrompt, /讲短故事线/);
+  assert.match(chatPrompt, /第 1 步两张产品样子对比/);
+  assert.match(chatPrompt, /每条纠偏都留依据/);
+  assert.match(chatPrompt, /先看 T75/);
+  assert.match(chatPrompt, /接下来怎么改/);
+});
+
+test('fileContext 正确识别中文路径、读取目录并严格跳过敏感病历文件', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-filectx-'));
+  try {
+    const dir = path.join(tmpRoot, '中文目录测试');
+    fs.mkdirSync(dir, { recursive: true });
+    const mdFile = path.join(dir, '说明.md');
+    const dsFile = path.join(dir, '.DS_Store');
+    const emrFile = path.join(dir, 'patients_test.jsonl');
+    fs.writeFileSync(mdFile, '# 核心问题\n需要让 AI 读这个文件直接推进', 'utf8');
+    fs.writeFileSync(dsFile, 'binary', 'utf8');
+    fs.writeFileSync(emrFile, '{"secret":1}\n', 'utf8');
+
+    const extracted = extractLocalPaths([`请读（${dir}），还要看「${mdFile}」。`]);
+    assert.equal(extracted.length, 2);
+    assert.equal(isSensitivePath('/Users/ma/aa/备份/a.txt'), true);
+    assert.equal(isSensitivePath(emrFile), true);
+    assert.equal(isSensitivePath(mdFile), false);
+
+    const ctx = loadLocalFileContext([`请看 ${dir}`]);
+    assert.equal(ctx.filesRead.length, 1);
+    assert.equal(ctx.filesRead[0].path, mdFile);
+    assert.ok(ctx.skippedSensitive.includes(emrFile));
+    assert.match(ctx.contextText, /需要让 AI 读这个文件直接推进/);
+    assert.equal(ctx.contextText.includes('secret'), false);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('HTTP API v2.1：无需前置问卷即可对比两张产品样子 -> 选边拆解出唯一首推 -> 生成回复与沟通细节', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-api-'));
+  let server;
+  try {
+    const mockRunner = async ({ kind, prompt }) => {
+      if (kind === 'gate') {
+        if (prompt.includes('只写了一句大概想干嘛')) {
+          return {
+            durationMs: 140,
+            data: {
+              taskTitle: '挑出先改哪条问题',
+              decision: 'ready',
+              decisionHeadline: '写好第一句',
+              plainSummary: '写好开场话',
+              anchor: {
+                realGoal: '挑出先改哪条问题',
+                doneCriteria: '',
+                hardBoundaries: []
+              },
+              objections: [],
+              clarifyingQuestions: [],
+              promptForAi: '帮我先挑出最急的一条，并说明可能改变顺序的风险。',
+              antiDriftChecks: ['看是不是只挑了 1 条']
+            }
+          };
+        }
+        return {
+          durationMs: 180,
+          data: {
+            taskTitle: '整理问题清单',
+            decision: 'ready',
+            decisionHeadline: 'ok',
+            plainSummary: 'ok',
+            anchor: { realGoal: 'x', doneCriteria: '', hardBoundaries: [] },
+            objections: [],
+            clarifyingQuestions: [],
+            promptForAi: '未确认前应被清空',
+            antiDriftChecks: []
+          }
+        };
+      }
+      if (kind === 'preview') {
+        return {
+          durationMs: 210,
+          data: {
+            taskTitle: '周报先改哪一条',
+            aiVersion: {
+              headline: '把风险收进折叠区',
+              whatItLooksLike: '打开只看一条先改建议，所有风险和原因都折叠在下面按钮里。',
+              keyDifference: '赶时间不展开就看不见换项风险'
+            },
+            userVersion: {
+              headline: '重要风险留在首改项旁边',
+              whatItLooksLike: '打开第一眼看到先改哪一条，旁边直接写明会换项的重要风险。',
+              keyDifference: '重要风险直接露在外面，不用再点开找'
+            }
+          }
+        };
+      }
+      if (kind === 'audit') {
+        return {
+          durationMs: 310,
+          data: {
+            taskTitle: '周报先改哪一条',
+            verdict: 'mixed',
+            verdictLabel: '可保留主结构，按你要的样子改',
+            oneLineConclusion: '按你选的「重要风险留在首改项旁边」直接让对面改出一版即可。',
+            recommendedOptionId: 'opt_1',
+            decisionOptions: [
+              {
+                id: 'opt_1',
+                title: '让对面按你的产品样子重写一版示例',
+                isRecommended: true,
+                whatYouDoNext: '保留唯一首改项，要求把会改顺序的重要风险直接列在旁边。',
+                tradeoff: '首屏会多出两三行风险提示，但不会看漏。',
+                commandFocus: '不要折叠重要风险，只给一条首改项'
+              }
+            ],
+            keyIssues: [
+              {
+                issue: '对面把风险一起折叠进详情',
+                whyItMatters: '赶时间容易漏掉改换顺序的条件',
+                fixDirection: '重要风险直接露在首改项旁边'
+              }
+            ],
+            suggestionBreakdowns: [
+              {
+                suggestion: '开头只放一条首改项',
+                plainMeaning: '打开就知道先改哪段',
+                verdict: '保留',
+                reason: '符合一打开就下手的要求'
+              }
+            ],
+            userBlindSpotNote: ''
+          }
+        };
+      }
+      if (kind === 'chat') {
+        return {
+          durationMs: 120,
+          data: {
+            reply: '重要风险直接放在首改项下面紧挨着的那一行，两三句就写完了。'
+          }
+        };
+      }
+      return {
+        durationMs: 180,
+        data: {
+          commandStrategy: '让对面按你选定的产品样子重写一版',
+          replyToAi: '请按我要的样子重出一版：只留一条先改建议，重要风险直接写在旁边，别折叠。',
+          whyThisWorks: ['把风险留在首屏', '去掉多余选项'],
+          whatToCheckNext: ['看风险是不是直接露在首改项旁边']
+        }
+      };
+    };
+
+    const app = createApp({
+      dataDir: tmpDir,
+      runner: mockRunner,
+      healthCheck: async () => ({
+        ok: true,
+        codexBin: 'codex',
+        version: 'codex-cli test',
+        loginStatus: 'Logged in',
+        loggedIn: true
+      })
+    });
+
+    await new Promise((resolve) => {
+      server = app.listen(0, '127.0.0.1', resolve);
+    });
+    const addr = server.address();
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    const { task } = await fetch(`${baseUrl}/api/tasks`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    }).then((r) => r.json());
+    assert.equal(task.anchorConfirmed, false);
+
+    // 1. 极简第一句（折叠入口）
+    const quickRes = await fetch(`${baseUrl}/api/tasks/${task.id}/gate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode: 'quick_first_prompt',
+        userInput: '我想把周报结果改得第一眼就知道先改哪条'
+      })
+    });
+    assert.equal(quickRes.status, 200);
+    const quickData = await quickRes.json();
+    assert.match(quickData.round.result.promptForAi, /挑出最急的一条/);
+
+    // 2. 第 1 步：新建任务直接对比两张产品样子
+    const { task: task2 } = await fetch(`${baseUrl}/api/tasks`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    }).then((r) => r.json());
+
+    const previewRes = await fetch(`${baseUrl}/api/tasks/${task2.id}/preview`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        aiSource: 'ChatGPT',
+        aiReply: '把风险折叠进详情，开头放首改项',
+        roughGoal: '第一眼就知道先改哪一条，重要风险别藏起来'
+      })
+    });
+    assert.equal(previewRes.status, 200);
+    const previewData = await previewRes.json();
+    assert.equal(previewData.task.title, '周报先改哪一条');
+    assert.equal(previewData.preview.result.userVersion.headline, '重要风险留在首改项旁边');
+
+    // 3. 第 2 步：选定右边样子拆解并给出唯一首推（可不重传 aiReply，直接复用 preview）
+    const auditRes = await fetch(`${baseUrl}/api/tasks/${task2.id}/audit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chosenSide: 'user'
+      })
+    });
+    assert.equal(auditRes.status, 200);
+    const auditData = await auditRes.json();
+    assert.equal(auditData.audit.chosenSide, 'user');
+    assert.equal(auditData.audit.result.decisionOptions.length, 1);
+    assert.equal(auditData.audit.result.recommendedOptionId, 'opt_1');
+
+    // 4. 第 3 步：直接按唯一首推生成发给对方 AI 的话
+    const replyRes = await fetch(
+      `${baseUrl}/api/tasks/${task2.id}/audits/${auditData.audit.id}/reply`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          selectedOptions: [auditData.audit.result.decisionOptions[0]]
+        })
+      }
+    );
+    assert.equal(replyRes.status, 200);
+    const replyData = await replyRes.json();
+    assert.match(replyData.reply.result.replyToAi, /重要风险直接写在旁边/);
+
+    // 5. 下方直接沟通细节
+    const emptyChatRes = await fetch(`${baseUrl}/api/tasks/${task2.id}/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: '   ' })
+    });
+    assert.equal(emptyChatRes.status, 400);
+
+    const chatRes = await fetch(`${baseUrl}/api/tasks/${task2.id}/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: '重要风险具体放哪最合适？' })
+    });
+    assert.equal(chatRes.status, 200);
+    const chatData = await chatRes.json();
+    assert.equal(chatData.task.chatMessages.length, 1);
+    assert.match(chatData.turn.assistantReply, /紧挨着/);
+
+    const clearChatRes = await fetch(`${baseUrl}/api/tasks/${task2.id}/chat`, {
+      method: 'DELETE'
+    });
+    assert.equal(clearChatRes.status, 200);
+    const clearedData = await clearChatRes.json();
+    assert.equal(clearedData.task.chatMessages.length, 0);
+  } finally {
+    if (server) {
+      await new Promise((resolve) => server.close(resolve));
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

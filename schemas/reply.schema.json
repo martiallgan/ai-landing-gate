@@ -1,0 +1,22 @@
+{
+  "type": "object",
+  "properties": {
+    "commandStrategy": { "type": "string" },
+    "replyToAi": { "type": "string" },
+    "whyThisWorks": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "whatToCheckNext": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  },
+  "required": [
+    "commandStrategy",
+    "replyToAi",
+    "whyThisWorks",
+    "whatToCheckNext"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,540 @@
+const FORBIDDEN_BUZZWORDS = [
+  '赋能',
+  '抓手',
+  '闭环',
+  '全方位',
+  '多维度',
+  '显著提升',
+  '综合考虑',
+  '值得注意的是',
+  '总的来说'
+];
+
+function formatAnchorBlock(anchor) {
+  if (!anchor || (!anchor.realGoal && !anchor.doneCriteria && (!anchor.hardBoundaries || anchor.hardBoundaries.length === 0))) {
+    return '（还没写明，需要从下面内容里核对清楚。）';
+  }
+  const boundaries = Array.isArray(anchor.hardBoundaries) && anchor.hardBoundaries.length > 0
+    ? anchor.hardBoundaries.map((b, i) => `  ${i + 1}. ${b}`).join('\n')
+    : '  （暂未写明）';
+
+  return [
+    `- 要落地的具体需求：${anchor.realGoal || '（未写明）'}`,
+    `- 成功标准（做完能亲眼看到什么）：${anchor.doneCriteria || '（未写明）'}`,
+    `- 不可破的约束：\n${boundaries}`
+  ].join('\n');
+}
+
+function formatRecentGateHistory(history = []) {
+  if (!Array.isArray(history) || history.length === 0) {
+    return '（这是第 1 轮，之前没有问过）';
+  }
+  const recent = history.slice(-4);
+  return recent
+    .map((round, idx) => {
+      const roundNo = history.length - recent.length + idx + 1;
+      const r = round.result || {};
+      const qList = Array.isArray(r.clarifyingQuestions) && r.clarifyingQuestions.length > 0
+        ? r.clarifyingQuestions
+            .map((q) => {
+              const opts = Array.isArray(q.options) && q.options.length > 0
+                ? ` [选项：${q.options.join(' / ')}]`
+                : '';
+              return `${q.question}${opts}`;
+            })
+            .join('；')
+        : '无';
+      const objList = Array.isArray(r.objections) && r.objections.length > 0
+        ? r.objections.map((o) => `${o.userIdea} -> 改为：${o.betterDirection}`).join('；')
+        : '无';
+      return [
+        `[第 ${roundNo} 轮] 用户输入：${round.userInput}`,
+        `判定：${r.decision || ''} | 结论：${r.decisionHeadline || ''}`,
+        `当时问过的问题：${qList}`,
+        `当时否定的意见：${objList}`
+      ].join('\n');
+    })
+    .join('\n---\n');
+}
+
+function formatFileContextSection(fileContext) {
+  if (!fileContext || !fileContext.contextText) {
+    return '';
+  }
+  return [
+    '',
+    '【已自动读取到的本地文件内容（直接据此核对事实与逻辑，不要再纠结“只有路径要不要贴正文”）】：',
+    fileContext.contextText,
+    ''
+  ].join('\n');
+}
+
+const PATH_AND_NO_NITPICK_RULE = [
+  '系统执行纪律（内部遵守，不要抄进用户需求里）：',
+  '- 不要自行运行命令改动电脑；用户提到的本地文件路径已经在下方自动读取并附上正文，直接基于这些真实文件内容判断。',
+  '- 【绝对红线】严禁把“不读文件”“不访问本机路径”“请先贴正文”“只根据贴出的文字判断”之类的话写进 anchor.hardBoundaries、promptForAi 或 replyToAi！用户给出本机路径时，默认对方 AI 也可以直接读取这些文件。',
+  '- 【抓大放小，严禁抠字眼】不要纠结措辞细节、字数自报、引号校对或“读了文件算不算超范围”；抓住核心逻辑，把精力全部用在推进用户真正要达成的结果上。'
+].join('\n');
+
+const PLAIN_SPEECH_RULE = [
+  '【日常大白话铁律（非常重要）】',
+  '- 像跟不懂技术的朋友当面聊天一样说话，句子短、具体、一看就懂，别说抽象概念。',
+  '- 严禁使用任何产品/工程/咨询专业词：交付物、验收标准、硬约束、不可破约束、边界条件、优先级排序、结构化、可复用框架、取舍代价、最小可行、颗粒度、核心诉求、维度、链路、痛点、对齐、信息过载。',
+  '- 需要表达类似意思时，必须换成日常说法：比如用“最后拿到手的东西”“做完打开能看到什么”“千万不能碰的事”“先做哪一件”。'
+].join('\n');
+
+/**
+ * 构建左栏提示词：
+ * - mode === 'quick_first_prompt'：顶部折叠极简写第一句；
+ * - 其余分支兼容旧调用。
+ */
+export function buildGatePrompt({
+  task,
+  userInput,
+  originalDescription = '',
+  fileContext = null,
+  allowDraftDespiteIssues = false,
+  mode = 'clarify',
+  stage = 'guess_options',
+  settings = {}
+}) {
+  const customRulesText = settings.customRules
+    ? `\n用户长期守则（必须遵守）：\n${settings.customRules}\n`
+    : '';
+  const fileSection = formatFileContextSection(fileContext);
+
+  // 分支零：还没问过对面 AI，极简模式直接按 1 句话想法写第一句开场话
+  if (mode === 'quick_first_prompt') {
+    return [
+      '用户只写了一句大概想干嘛，想直接先写一条开场话发给对方 AI，拿到回复后再在工作台里对比产品样子。',
+      PATH_AND_NO_NITPICK_RULE,
+      PLAIN_SPEECH_RULE,
+      '',
+      '你现在只做一件事：',
+      '1. 按用户这句话和自动读到的本地文件（如有），写出【唯一一条】简明大白话的第一人称开场话，放在 promptForAi。',
+      '2. 话里替用户提醒对方 AI：先说清最后交到用户手上的东西长什么样，并把可能改变先后顺序的重要风险当场摆出来，别自己偷偷拍板。',
+      '3. 如果用户指定了本地文件/目录路径，写清让对方直接读文件；绝对不要写“请先让我贴正文”或“不许读文件”。',
+      '4. decision 设为 "ready"，clarifyingQuestions 和 objections 留空数组 []，anchor 原样保留或只填 realGoal，antiDriftChecks 写 2–3 条对方回复回来时要盯的事。',
+      '5. 全篇用大白话，严禁出现以下空词：' + FORBIDDEN_BUZZWORDS.join('、') + '。',
+      customRulesText,
+      '已有需求信息（如有）：',
+      formatAnchorBlock(task?.anchor),
+      fileSection,
+      '用户现在写的这一句话：',
+      '<<<USER_INPUT',
+      String(userInput || '').trim(),
+      'USER_INPUT>>>'
+    ].join('\n');
+  }
+
+  // 分支一：需求已确认 + 起草唯一一条发给对方 AI 的话
+  if (task?.anchorConfirmed && mode === 'draft_prompt') {
+    return [
+      '用户已经亲手确认好了下面三件事：要落地的具体需求、成功标准、不可破的约束。',
+      PATH_AND_NO_NITPICK_RULE,
+      '',
+      '你现在只做一件事：',
+      '1. 严格按下面已确认的「具体需求、成功标准、不可破的约束」以及用户的补充说明，写出【唯一一条】可以直接复制发给对方 AI 的第一人称中文话，放在 promptForAi。',
+      '2. 如果用户指定了本地文件/目录路径，写清让对方直接读文件并围绕核心结果推进；绝对不要写“请先让我贴正文”或“不许读文件”。',
+      '3. 不顺着情绪附和，不加多余方案，不展开举例，不在措辞细节上抠字眼。',
+      '4. decision 设为 "ready"，clarifyingQuestions 和 objections 留空数组 []，anchor 原样保留已确认的三项，antiDriftChecks 写 2–3 条对面回复回来时最要紧的核对点。',
+      '5. 全篇用大白话，严禁出现以下空词：' + FORBIDDEN_BUZZWORDS.join('、') + '。',
+      customRulesText,
+      '用户已确认的需求（以此为准）：',
+      formatAnchorBlock(task?.anchor),
+      fileSection,
+      '用户的额外补充（如有）：',
+      String(userInput || '').trim() || '（无额外补充，请严格按上面三项写）'
+    ].join('\n');
+  }
+
+  const fiveIronRules = [
+    '【未确认需求前的核对铁律】',
+    '1. 你现在只核对三件事：① 要落地的具体需求（realGoal）、② 成功标准/做完亲眼看到什么（doneCriteria）、③ 不可破的约束（hardBoundaries）。',
+    '2. 在用户确认需求之前，绝对禁止分析对面 AI 的任何建议！即使用户在输入里贴了外部 AI 的回复或方案，你也只能从中提取“用户到底想达成什么结果”的选项来核对需求，绝不点评那个 AI 说得对不对。',
+    '3. 绝对禁止举例子解释，用最直白的大白话把问题和选项说清就行。',
+    '4. 绝对禁止给解决方案选项，也绝对禁止代写发给对方 AI 的回复：promptForAi 必须为空字符串 ""！',
+    '5. 绝对不顺着用户情绪或原话附和；也绝不把“不读文件/请贴正文”塞进用户约束。'
+  ].join('\n');
+
+  // 分支二：第 1 步 —— 读描述与自动读到的文件内容，出猜测选项
+  if (stage !== 'propose_need') {
+    return [
+      '你是一个只认“到底要达成什么真实结果”的中文核对员。',
+      PATH_AND_NO_NITPICK_RULE,
+      '',
+      '当前阶段：【第 1 步 —— 读用户描述与文件内容，出可点击猜测选项】。',
+      '',
+      fiveIronRules,
+      '',
+      '本步强制要求（必须全部满足）：',
+      '1. 如果下方已经附上自动读取的本地文件内容，结合里面的真实内容来猜用户真正想解决什么问题；绝不要问“要不要把文件正文贴出来”。',
+      '2. 在 clarifyingQuestions 里生成 2–3 组可以直接点击选中的猜测选项：',
+      '   - 第 1 组：猜你最想落地的核心结果（multiSelect: false，给出 2–4 个具体完整的大白话选项）。',
+      '   - 第 2 组：猜你做到哪一步算成功（multiSelect: false，给出 2–4 个具体选项）。',
+      '   - 第 3 组：猜你不可破的约束（multiSelect: true，给出 2–4 个具体业务约束选项，不许写“不读文件”）。',
+      '3. 每道题的 options 数组不能为空，至少给 2 个有明显差别的选项。inputPlaceholder 写“点选上面即可，有补充再写这里”。',
+      '4. 本步 decision 必须设为 "need_clarify"，promptForAi 必须为空字符串 ""。',
+      `5. 全篇用大白话，严禁出现以下空词：${FORBIDDEN_BUZZWORDS.join('、')}。`,
+      customRulesText,
+      '此前已记下的信息（仅供参考）：',
+      formatAnchorBlock(task?.anchor),
+      fileSection,
+      '历史轮次：',
+      formatRecentGateHistory(task?.intakeHistory),
+      '',
+      '用户本次描述：',
+      '<<<USER_INPUT',
+      String(userInput || '').trim(),
+      'USER_INPUT>>>'
+    ].join('\n');
+  }
+
+  // 分支三：第 2 步 —— 根据用户刚点选的选项，正式提出「我的需求」三项供确认
+  const baseDesc = String(originalDescription || task?.draftInput || '').trim();
+  const baseDescSection = baseDesc
+    ? `\n用户的原始描述（必须一并尊重）：\n<<<ORIGINAL_DESC\n${baseDesc}\nORIGINAL_DESC>>>\n`
+    : '';
+
+  return [
+    '你是一个只认“到底要达成什么真实结果”的中文核对员。',
+    PATH_AND_NO_NITPICK_RULE,
+    '',
+    '当前阶段：【第 2 步 —— 根据用户刚刚点选的选项，正式提出他的需求】。',
+    '',
+    fiveIronRules,
+    '',
+    '本步要求：',
+    '1. 结合原始描述、已读到的文件内容和用户刚点选的选项，把「要落地的具体需求（anchor.realGoal）」「成功标准（anchor.doneCriteria）」「不可破的约束（anchor.hardBoundaries）」整理成干净、直白的话。',
+    '2. 再检查一遍：anchor.hardBoundaries 里绝对不能包含“不读文件”“不访问路径”“先贴正文”之类的话；用户给了路径就是直接读文件干活。',
+    '3. 只要三项已能看清：decision 设为 "ready"，decisionHeadline 写“按你选的整理好了需求，请确认对不对”，plainSummary 用一两句大白话复述你提出的需求；clarifyingQuestions 留空 []，promptForAi 依然必须为空字符串 ""。',
+    '4. 只有当用户的选择互相冲突、或还缺决定大方向的致命信息时，才设为 "need_clarify" 并仅针对那 1 个缺口再给 1 组选项。',
+    `5. 全篇用大白话，严禁出现以下空词：${FORBIDDEN_BUZZWORDS.join('、')}。`,
+    customRulesText,
+    '此前记录：',
+    formatAnchorBlock(task?.anchor),
+    baseDescSection,
+    fileSection,
+    '历史轮次：',
+    formatRecentGateHistory(task?.intakeHistory),
+    '',
+    '用户刚刚点选的选项与补充：',
+    '<<<USER_INPUT',
+    String(userInput || '').trim(),
+    'USER_INPUT>>>'
+  ].join('\n');
+}
+
+/**
+ * 构建第 1 步对比提示词：客观画出「照对面 AI 做出来的产品样子」vs「按你的需要做出来的产品样子」，不下结论。
+ */
+export function buildPreviewPrompt({
+  task,
+  promptSent,
+  aiReply,
+  aiSource = '其他 AI',
+  roughGoal = '',
+  fileContext = null,
+  settings = {}
+}) {
+  const customRulesText = settings.customRules
+    ? `\n用户长期守则（必须遵守）：\n${settings.customRules}\n`
+    : '';
+  const fileSection = formatFileContextSection(fileContext);
+  const effectiveRoughGoal = String(roughGoal || task?.draftInput || '').trim();
+
+  return [
+    '你是一个用日常大白话把“做出来的成品长什么样”画给用户看的助手。',
+    PATH_AND_NO_NITPICK_RULE,
+    PLAIN_SPEECH_RULE,
+    '',
+    '当前是【第 1 步：只对比两张产品样子，绝不提前下结论或教用户改不改】。',
+    '请分别把下面两种做法做出来的最终东西写清楚，让用户一眼二选一：',
+    '1. taskTitle：用 6–14 个日常汉字概括这件事叫什么。',
+    '2. aiVersion（照对面 AI 的建议做，最后产品长这样）：',
+    '   - headline：1 句极短标题（不超过 18 字）。',
+    '   - whatItLooksLike：2–3 句日常大白话，说清照对面 AI 原话做出来，用户打开第一眼看到什么、多出了什么、缺了什么。',
+    '   - keyDifference：1 句直说这版和用户想法最明显的 1 处不同或隐藏做法。',
+    '3. userVersion（按你的需要做，最后产品长这样）：',
+    '   - headline：1 句极短标题（不超过 18 字）。',
+    '   - whatItLooksLike：2–3 句日常大白话，说清按用户真正想要的做出来，打开第一眼看到什么、怎么一步步用。',
+    '   - keyDifference：1 句直说这版守住了用户最在意的哪件事（如果有地方是按你的需求补齐的也直说）。',
+    '4. 全篇严禁出现空词：' + FORBIDDEN_BUZZWORDS.join('、') + '。',
+    customRulesText,
+    '用户写的大概想法：',
+    effectiveRoughGoal || '（用户没单写想法，从他问过的话和回复反推他真正想要什么）',
+    '',
+    '已有需求记录（如有）：',
+    formatAnchorBlock(task?.anchor),
+    fileSection,
+    `外部 AI 来源：${aiSource || '其他 AI'}`,
+    '',
+    '发给对方 AI 的话：',
+    '<<<PROMPT_SENT',
+    String(promptSent || task?.currentPrompt || '（未填写）').trim(),
+    'PROMPT_SENT>>>',
+    '',
+    '外部 AI 的完整回复：',
+    '<<<AI_REPLY',
+    String(aiReply || '').trim(),
+    'AI_REPLY>>>'
+  ].join('\n');
+}
+
+/**
+ * 构建第 2 步提示词：按用户选定的那张产品样子，直接给出 1 句总判断与唯一 1 个首推方向（不让用户纠结要不要改）。
+ */
+export function buildAuditPrompt({
+  task,
+  promptSent,
+  aiReply,
+  aiSource = '其他 AI',
+  roughGoal = '',
+  chosenSide = '',
+  productPreview = null,
+  fileContext = null,
+  settings = {}
+}) {
+  const customRulesText = settings.customRules
+    ? `\n用户长期守则（必须遵守）：\n${settings.customRules}\n`
+    : '';
+  const fileSection = formatFileContextSection(fileContext);
+  const effectiveRoughGoal = String(roughGoal || task?.draftInput || '').trim();
+
+  let previewContext = '（未先对比产品样子）';
+  if (productPreview && typeof productPreview === 'object') {
+    const aiV = productPreview.aiVersion || {};
+    const uV = productPreview.userVersion || {};
+    const sideLabel = chosenSide === 'ai'
+      ? '【用户刚刚点选了：照对面 AI 做出来的产品样子】'
+      : chosenSide === 'user'
+        ? '【用户刚刚点选了：按你的需要做出来的产品样子】'
+        : '【用户尚未指定选哪边，以贴合用户需求为准】';
+    previewContext = [
+      sideLabel,
+      aiV.whatItLooksLike ? `- 照对面 AI 做的样子（${aiV.headline || ''}）：${aiV.whatItLooksLike}` : '',
+      uV.whatItLooksLike ? `- 按用户需要做的样子（${uV.headline || ''}）：${uV.whatItLooksLike}` : ''
+    ]
+      .filter(Boolean)
+      .join('\n');
+  }
+
+  return [
+    '你是一个冷静、讲日常大白话、帮用户直接拍板的协作参谋。',
+    PATH_AND_NO_NITPICK_RULE,
+    PLAIN_SPEECH_RULE,
+    '',
+    '背景：用户刚才已经看过了两张产品样子对比并选定了想要的那一边。现在你直接替他拍板，给出唯一首推方向，不给他留多个平级方向纠结，也不让他自己猜要不要改。',
+    '',
+    '必须严格遵守的四条硬规则：',
+    '1. 【taskTitle & 一句拍板结论（oneLineConclusion）】',
+    '   - taskTitle：6–14 个日常汉字概括这件事。',
+    '   - oneLineConclusion：1 句大白话直接按用户选的那边定调（说清照这个样子怎么往下做，不两头讨好）；verdictLabel 给简短定性标签。',
+    '2. 【只给唯一 1 个首推方向（decisionOptions 仅 1 项）】',
+    '   - decisionOptions 数组**必须只有 1 项**（id 写 "opt_1"，isRecommended 设为 true，recommendedOptionId 设为 "opt_1"）。',
+    '   - 严禁再塞第二个备选让人犯选择困难！',
+    '   - 写清 4 个极短大白话字段：title（1 句行动名）、whatYouDoNext（下一步具体让对面 AI 交什么，1 句话）、tradeoff（1 句交代唯一需要注意的小代价或边界）、commandFocus（发给对方 AI 时钉死的重点）。',
+    '3. 【折叠依据（keyIssues + suggestionBreakdowns + userBlindSpotNote）】',
+    '   - 这些内容都会默认折叠起来备查：keyIssues 写 0–3 条真正卡住落地的核心问题（没有就 []），suggestionBreakdowns 写最多 3 条主线建议，userBlindSpotNote 写 0–1 句盲区提醒（没有就 ""）；严禁跨块车轱辘复述同一句话。',
+    '4. 【禁止抠字眼 & 禁用空词】严禁出现以下空词：' + FORBIDDEN_BUZZWORDS.join('、') + '。',
+    customRulesText,
+    '用户写的大概想法：',
+    effectiveRoughGoal || '（未单独写）',
+    '',
+    '用户已确认的需求基准（如有）：',
+    formatAnchorBlock(task?.anchor),
+    '',
+    '两张产品样子对比与用户刚选中的那一边：',
+    previewContext,
+    fileSection,
+    `外部 AI 来源：${aiSource || '其他 AI'}`,
+    '',
+    '发给对方 AI 的话：',
+    '<<<PROMPT_SENT',
+    String(promptSent || task?.currentPrompt || '（用户未填写本次发出的原话）').trim(),
+    'PROMPT_SENT>>>',
+    '',
+    '外部 AI 的完整回复：',
+    '<<<AI_REPLY',
+    String(aiReply || '').trim(),
+    'AI_REPLY>>>'
+  ].join('\n');
+}
+
+/**
+ * 构建右栏第二步提示词：按最新确认的需求与用户选择，写唯一一条直接推进结果的指挥话术。
+ */
+export function buildReplyCommandPrompt({
+  task,
+  audit,
+  confirmedAnchor,
+  selectedOptions = [],
+  customRequirement = '',
+  fileContext = null,
+  settings = {}
+}) {
+  const effectiveAnchor = confirmedAnchor || task?.anchor;
+  const anchorSection = formatAnchorBlock(effectiveAnchor);
+  const auditResult = audit?.result || {};
+  const aiSource = audit?.aiSource || '对方 AI';
+  const fileSection = formatFileContextSection(fileContext);
+
+  const selectedText = Array.isArray(selectedOptions) && selectedOptions.length > 0
+    ? selectedOptions
+        .map((opt, idx) => {
+          if (typeof opt === 'string') return `${idx + 1}. ${opt}`;
+          const nextStep = opt.whatYouDoNext || opt.whatUserGets || '';
+          const tradeoff = opt.tradeoff || '';
+          const focus = opt.commandFocus || opt.howToCommandAi || '';
+          return [
+            `${idx + 1}. 方向：${opt.title || ''}`,
+            nextStep ? `   下一步做法：${nextStep}` : '',
+            tradeoff ? `   取舍：${tradeoff}` : '',
+            focus ? `   指挥重点：${focus}` : ''
+          ]
+            .filter(Boolean)
+            .join('\n');
+        })
+        .join('\n')
+    : '（用户未点选预设选项，直接按最新确认的需求和补充要求来写）';
+
+  const keyIssues = Array.isArray(auditResult.keyIssues) ? auditResult.keyIssues : [];
+  const legacyRejected = Array.isArray(auditResult.rejectedSurfaceDeliverables)
+    ? auditResult.rejectedSurfaceDeliverables
+    : [];
+
+  let rejectedSummary = '（无）';
+  if (keyIssues.length > 0) {
+    rejectedSummary = keyIssues
+      .map((k, i) => `${i + 1}. 核心问题「${k.issue}」——影响：${k.whyItMatters}；改法：${k.fixDirection}`)
+      .join('\n');
+  } else if (legacyRejected.length > 0) {
+    rejectedSummary = legacyRejected
+      .map((r, i) => `${i + 1}. 否掉「${r.whatAiProposed}」——因为它绕开了「${r.skippedDirection}」`)
+      .join('\n');
+  }
+
+  const customRulesText = settings.customRules
+    ? `\n用户长期守则（必须遵守）：\n${settings.customRules}\n`
+    : '';
+
+  return [
+    '你现在只做一件事：按用户最新确认的需求，写出【唯一一条】可以直接复制发给对方 AI 的话，推进真正要达成的结果。',
+    PATH_AND_NO_NITPICK_RULE,
+    '',
+    '核心要求：',
+    `1. replyToAi 必须只写【一条】第一人称、可直接发给【${aiSource}】的干脆中文话（不给多个版本、不客套、不顺着情绪附和）。`,
+    '2. 紧抓核心逻辑、直奔要达成的结果：明确否定上面被否掉的跑偏/表面做法，说清这一轮对方具体要交付什么、依据什么真实文件、做到什么算过关。',
+    '3. 严禁在话里纠结“只给路径没贴正文”“不准读文件”“某个措辞字眼”等枝节；有本地文件就让对方直接读文件继续推进。',
+    '4. commandStrategy 用一句大白话说明这条回复想把对方推进到哪一步；whyThisWorks 写 2–3 条；whatToCheckNext 写下一轮重点盯哪 2–3 件事。',
+    '5. 全篇用大白话，严禁出现以下空词：' + FORBIDDEN_BUZZWORDS.join('、') + '。',
+    customRulesText,
+    '用户最新确认的需求（最终以此为准）：',
+    anchorSection,
+    fileSection,
+    '此前发给对方 AI 的原话：',
+    '<<<PROMPT_SENT',
+    String(audit?.promptSent || task?.currentPrompt || '（未填写）').trim(),
+    'PROMPT_SENT>>>',
+    '',
+    '对方 AI 上一轮的回复：',
+    '<<<AI_REPLY',
+    String(audit?.aiReply || '').trim(),
+    'AI_REPLY>>>',
+    '',
+    '上一步已经直接否掉的问题：',
+    rejectedSummary,
+    '',
+    '用户看完利弊后选定的处理方向：',
+    selectedText,
+    '',
+    '用户额外补充的要求（如有）：',
+    String(customRequirement || '').trim() || '（无）'
+  ].join('\n');
+}
+
+/**
+ * 构建「三、直接跟本工具 AI 对话」的多轮对话提示词。
+ */
+export function buildTaskChatPrompt({ task, message, fileContext = null, settings = {} }) {
+  const anchorStatus = task?.anchorConfirmed ? '已确认' : '还没确认';
+  const anchorSection = formatAnchorBlock(task?.anchor);
+  const fileSection = formatFileContextSection(fileContext);
+  const customRulesText = settings.customRules
+    ? `\n用户长期守则（必须遵守）：\n${settings.customRules}\n`
+    : '';
+
+  const preview = task?.latestPreview?.result;
+  const previewSection = preview
+    ? [
+        '第 1 步两张产品样子对比：',
+        `- 照对面 AI 做的样子（${preview.aiVersion?.headline || ''}）：${preview.aiVersion?.whatItLooksLike || ''}`,
+        `- 按用户需要做的样子（${preview.userVersion?.headline || ''}）：${preview.userVersion?.whatItLooksLike || ''}`
+      ].join('\n')
+    : '';
+
+  const audits = Array.isArray(task?.audits) ? task.audits : [];
+  const latestAudit = audits.length > 0 ? audits[audits.length - 1] : null;
+  const firstRec = Array.isArray(latestAudit?.result?.decisionOptions)
+    ? latestAudit.result.decisionOptions[0]
+    : null;
+  const chosenLabel = latestAudit?.chosenSide === 'ai'
+    ? '用户选了：照对面 AI 做出来的样子'
+    : latestAudit?.chosenSide === 'user'
+      ? '用户选了：按你的需要做出来的样子'
+      : '';
+
+  const auditSection = latestAudit
+    ? [
+        `最新一轮对面 AI（${latestAudit.aiSource || '外部 AI'}）的回复与首推结果：`,
+        chosenLabel ? `- ${chosenLabel}` : '',
+        `- 拆解结论：${latestAudit.result?.oneLineConclusion || '（无）'}`,
+        firstRec ? `- 唯一首推方向：${firstRec.title || ''}（做法：${firstRec.whatYouDoNext || firstRec.whatUserGets || ''}）` : '',
+        `- 对面 AI 原回复：\n<<<LATEST_AI_REPLY\n${String(latestAudit.aiReply || '').slice(0, 3500)}\nLATEST_AI_REPLY>>>`
+      ]
+        .filter(Boolean)
+        .join('\n')
+    : '（目前还没有拆解过对面 AI 的回复）';
+
+  const chatHistory = Array.isArray(task?.chatMessages) ? task.chatMessages.slice(-8) : [];
+  const chatHistoryText = chatHistory.length > 0
+    ? chatHistory
+        .map((turn, idx) =>
+          [
+            `[对话第 ${idx + 1} 轮]`,
+            `用户：${turn.userMessage}`,
+            `你（本工具 AI）：${turn.assistantReply}`
+          ].join('\n')
+        )
+        .join('\n---\n')
+    : '（还没有历史对话，这是第一句）';
+
+  return [
+    '你就是这个本地中文工作台里的 AI 参谋，用户现在直接在页面底部跟你沟通产品细节或首推里的疑问。',
+    PATH_AND_NO_NITPICK_RULE,
+    PLAIN_SPEECH_RULE,
+    '',
+    '对话原则：',
+    '1. 说日常大白话，像真人搭档一样直接回答用户问的细节，不要堆砌假大空格式或套话。',
+    '2. 紧盯用户要做的东西，直接结合上面「两张产品样子」「唯一首推」和「对面 AI 原回复」回答；如果用户问某处细节放哪、为什么这么定，给出具体明确的答案。',
+    '3. 上下文里已经附上当前任务的需求、产品样子、首推、对面 AI 的回复和已自动读取的本地文件，直接拿这些真实材料判断，不纠结“贴正文”或枝节措辞。',
+    '4. 严禁出现以下空词：' + FORBIDDEN_BUZZWORDS.join('、') + '。',
+    customRulesText,
+    `当前任务：${task?.title || '未命名任务'}（需求状态：${anchorStatus}）`,
+    anchorSection,
+    '',
+    task?.draftInput ? `用户最初写下的话：\n${task.draftInput}\n` : '',
+    previewSection,
+    auditSection,
+    fileSection,
+    '之前的对话记录：',
+    chatHistoryText,
+    '',
+    '用户这次直接对你说：',
+    '<<<USER_CHAT',
+    String(message || '').trim(),
+    'USER_CHAT>>>'
+  ]
+    .filter(Boolean)
+    .join('\n');
+}

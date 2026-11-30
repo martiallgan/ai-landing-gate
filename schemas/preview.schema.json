@@ -1,0 +1,28 @@
+{
+  "type": "object",
+  "properties": {
+    "taskTitle": { "type": "string" },
+    "aiVersion": {
+      "type": "object",
+      "properties": {
+        "headline": { "type": "string" },
+        "whatItLooksLike": { "type": "string" },
+        "keyDifference": { "type": "string" }
+      },
+      "required": ["headline", "whatItLooksLike", "keyDifference"],
+      "additionalProperties": false
+    },
+    "userVersion": {
+      "type": "object",
+      "properties": {
+        "headline": { "type": "string" },
+        "whatItLooksLike": { "type": "string" },
+        "keyDifference": { "type": "string" }
+      },
+      "required": ["headline", "whatItLooksLike", "keyDifference"],
+      "additionalProperties": false
+    }
+  },
+  "required": ["taskTitle", "aiVersion", "userVersion"],
+  "additionalProperties": false
+}

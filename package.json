@@ -1,0 +1,14 @@
+{
+  "name": "ai-landing-gate-v2.1",
+  "version": "0.1.0",
+  "private": true,
+  "description": "本地中文 AI 协作工作台：发前把关（防脑补与反驳坏意见）+ 回后验货（人话后果与落地/交差判断）",
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

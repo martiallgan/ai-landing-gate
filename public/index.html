@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>落地把关 v2.1 — 先选产品样子，再出首推</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 左侧任务栏 -->
+    <aside class="sidebar">
+      <div class="brand-box">
+        <div class="brand-title">落地把关 v2.1</div>
+        <div class="brand-sub">先看两张产品样子二选一，再一键出首推方向与回复；有细节随时在下面问我</div>
+      </div>
+
+      <div class="sidebar-actions">
+        <button id="btn-new-task" class="btn btn-primary btn-full" type="button">+ 新建一件事</button>
+        <input id="task-search" class="input-search" type="search" placeholder="搜索任务名称或需求..." />
+      </div>
+
+      <div id="task-list" class="task-list" aria-label="任务列表"></div>
+
+      <div class="sidebar-footer">
+        <div id="codex-health-badge" class="health-badge health-checking">正在检查 Codex...</div>
+        <button id="btn-open-settings" class="btn btn-ghost btn-sm" type="button">设置</button>
+      </div>
+    </aside>
+
+    <!-- 主工作区（极简宽单栏，去掉左栏长表单） -->
+    <main class="workspace">
+      <div id="empty-state" class="empty-state hidden">
+        <h2>还没有选中的事情</h2>
+        <p>新建一件事后，在顶部写 1 句你想干嘛，下面直接贴入对面 AI 的回复。先并排看清「照对面 AI 做出来」和「按你需要的做出来」两种产品样子，选好哪一边后，工作台直接给出唯一首推方向和发给对方 AI 的话；任何细节随时在页面下方问我。</p>
+        <button id="btn-empty-new" class="btn btn-primary" type="button">新建第一件事</button>
+      </div>
+
+      <div id="task-workspace" class="task-workspace hidden">
+        <!-- 顶部：任务名 + 1 句话想法 + 默认收起的极简写第一句 -->
+        <section class="anchor-card" id="anchor-card">
+          <div class="anchor-header">
+            <div class="anchor-title-row">
+              <h1 id="task-title-display" class="task-title">未命名任务</h1>
+              <span id="task-status-pill" class="status-pill">刚新建</span>
+            </div>
+            <div class="anchor-actions">
+              <button id="btn-edit-anchor" class="btn btn-ghost btn-sm" type="button">手动写三项</button>
+            </div>
+          </div>
+
+          <div id="anchor-view" class="anchor-grid hidden">
+            <div class="anchor-item">
+              <span class="anchor-label">想做成什么</span>
+              <div id="anchor-goal" class="anchor-val muted">还没定下来</div>
+            </div>
+            <div class="anchor-item">
+              <span class="anchor-label">做完拿到手长什么样</span>
+              <div id="anchor-done" class="anchor-val muted">还没写明</div>
+            </div>
+            <div class="anchor-item">
+              <span class="anchor-label">千万不能碰的事</span>
+              <div id="anchor-boundaries" class="anchor-val muted">暂无</div>
+            </div>
+          </div>
+
+          <div id="anchor-confirm-bar" class="confirm-bar hidden">
+            <span id="anchor-confirm-hint" class="confirm-hint"></span>
+          </div>
+
+          <form id="anchor-edit-form" class="anchor-edit-form hidden">
+            <div class="form-row">
+              <label for="edit-task-title">任务名称</label>
+              <input id="edit-task-title" type="text" required />
+            </div>
+            <div class="form-row">
+              <label for="edit-real-goal">想做成什么</label>
+              <textarea id="edit-real-goal" rows="2" placeholder="用一句平时说话的大白话写清你想做成什么"></textarea>
+            </div>
+            <div class="form-row">
+              <label for="edit-done-criteria">做完拿到手长什么样</label>
+              <textarea id="edit-done-criteria" rows="2" placeholder="写明做完交到你手上是什么、打开第一眼看到什么"></textarea>
+            </div>
+            <div class="form-row">
+              <label for="edit-hard-boundaries">千万不能碰的事（每行一条）</label>
+              <textarea id="edit-hard-boundaries" rows="3" placeholder="例如：不删现有记录&#10;原来的操作流程照旧"></textarea>
+            </div>
+            <div class="form-actions">
+              <button type="submit" class="btn btn-primary btn-sm">保存并确认</button>
+              <button id="btn-save-anchor-only" type="button" class="btn btn-ghost btn-sm">仅保存</button>
+              <button id="btn-cancel-anchor" type="button" class="btn btn-ghost btn-sm">取消</button>
+            </div>
+          </form>
+
+          <div class="goal-quick-card">
+            <label class="field-label" for="goal-input">你本来想干嘛（1 句话写个大概就行）</label>
+            <textarea id="goal-input" rows="2" placeholder="例如：我想把团队周报工具的分析结果改得简单点，打开第一眼就知道先改哪一条，重要风险别藏起来。"></textarea>
+
+            <details id="quick-first-prompt-fold" class="audit-details-fold" style="margin-top:8px;">
+              <summary>还没问对面 AI？点这里直接帮我写第一句</summary>
+              <div style="margin-top:8px;display:flex;flex-direction:column;gap:8px;">
+                <div class="input-toolbar">
+                  <button id="btn-quick-first-prompt" class="btn btn-primary btn-sm" type="button">按上面这句话，直接写第一句发给对方 AI</button>
+                  <span id="gate-timer" class="timer-text hidden">已用 0 秒...</span>
+                </div>
+                <div id="gate-error" class="error-banner hidden"></div>
+                <div id="gate-result-area" class="result-area hidden" style="margin-top:4px;padding-top:8px;"></div>
+              </div>
+            </details>
+          </div>
+        </section>
+
+        <!-- 主区：先看两张产品样子二选一 -> 按所选样子直接出唯一首推 -> 下面直接沟通细节 -->
+        <div class="workspace-stack">
+          <section class="panel" id="panel-audit">
+            <div class="panel-header">
+              <div>
+                <h2>看清两张产品样子，再出唯一首推</h2>
+                <p class="panel-desc">贴入对面 AI 的回复：先看「照它做的样子」和「按你需要做的样子」二选一，工具直接替你定好唯一首推方向并生成回复。</p>
+              </div>
+            </div>
+
+            <div id="audit-input-area" class="panel-input-box">
+              <div class="source-row">
+                <span class="field-label">这份回复来自哪个 AI：</span>
+                <div id="ai-source-chips" class="chip-group">
+                  <button type="button" class="chip active" data-source="ChatGPT">ChatGPT</button>
+                  <button type="button" class="chip" data-source="Claude">Claude</button>
+                  <button type="button" class="chip" data-source="Gemini">Gemini</button>
+                  <button type="button" class="chip" data-source="DeepSeek">DeepSeek</button>
+                  <button type="button" class="chip" data-source="Codex">Codex</button>
+                  <button type="button" class="chip" data-source="其他 AI">其他</button>
+                </div>
+              </div>
+
+              <details class="prompt-sent-details">
+                <summary>查看或修改“当时发给对方 AI 的话”（选填）</summary>
+                <textarea id="audit-prompt-sent" rows="3" placeholder="如果你自己先在外面问过那个 AI，把你发出去的原话贴这里，分析更准"></textarea>
+              </details>
+
+              <label class="field-label" for="audit-reply-input">把对面 AI 的回复原封不动贴进来</label>
+              <textarea id="audit-reply-input" rows="6" placeholder="粘贴对方 AI 给你的回答、方案、代码或建议..."></textarea>
+
+              <div class="input-toolbar">
+                <button id="btn-run-preview" class="btn btn-primary" type="button">先看两张产品样子对比</button>
+                <span id="preview-timer" class="timer-text hidden">已用 0 秒...</span>
+              </div>
+              <div id="audit-error" class="error-banner hidden"></div>
+            </div>
+
+            <!-- 第 1 步输出：并排两张产品样子对比 -->
+            <div id="preview-result-area" class="result-area hidden"></div>
+
+            <!-- 第 2 步输出：按选定样子给出唯一首推 + 生成回复 -->
+            <div id="audit-result-area" class="result-area hidden"></div>
+
+            <details id="audit-history-details" class="history-details hidden">
+              <summary>查看历次拆解对比（<span id="audit-history-count">0</span> 次）</summary>
+              <div id="audit-history-list" class="history-list"></div>
+            </details>
+          </section>
+
+          <!-- 底部：跟本工具 AI 沟通细节 -->
+          <section class="panel chat-panel" id="panel-chat" style="margin-top:0;">
+            <div class="chat-panel-header">
+              <div>
+                <h2>直接跟本工具 AI 沟通细节</h2>
+                <p class="panel-desc">对上面两张产品样子、首推方向或任何细节拿不准，直接在这里问我（自动带上上面全部内容）</p>
+              </div>
+              <button id="btn-clear-chat" class="btn btn-ghost btn-sm hidden" type="button">清空这段对话</button>
+            </div>
+
+            <div id="chat-messages" class="chat-messages" aria-live="polite"></div>
+
+            <div class="panel-input-box chat-input-box">
+              <label class="field-label" for="chat-input">想问哪个细节直接写这里（支持按 Command/Ctrl + Enter 发送）</label>
+              <textarea id="chat-input" rows="3" placeholder="例如：右边产品样子里说的“重要风险”，具体放在页面哪个位置最合适？或者为什么要删掉标签？"></textarea>
+              <div class="input-toolbar">
+                <button id="btn-send-chat" class="btn btn-primary" type="button">发给本工具 AI</button>
+                <span id="chat-timer" class="timer-text hidden">已用 0 秒...</span>
+              </div>
+              <div id="chat-error" class="error-banner hidden"></div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- 设置弹窗 -->
+  <dialog id="settings-dialog" class="modal">
+    <form id="settings-form" method="dialog" class="modal-card">
+      <div class="modal-header">
+        <h3>把关员设置（本机 Codex CLI）</h3>
+        <button id="btn-close-settings" type="button" class="btn btn-ghost btn-sm">关闭</button>
+      </div>
+
+      <div class="form-row">
+        <label for="setting-model">指定模型（留空则用本机默认）</label>
+        <input id="setting-model" type="text" placeholder="例如 gpt-6.2-astra" />
+      </div>
+
+      <div class="form-row-two">
+        <div class="form-row">
+          <label for="setting-effort">思考深度（影响耗时）</label>
+          <select id="setting-effort">
+            <option value="low">low（最快，约 10-20 秒）</option>
+            <option value="medium">medium（更细致，较慢）</option>
+            <option value="high">high（深度审查，耗时较长）</option>
+            <option value="xhigh">xhigh（极深，需调大超时）</option>
+          </select>
+        </div>
+        <div class="form-row">
+          <label for="setting-strictness">把关尺度</label>
+          <select id="setting-strictness">
+            <option value="strict">严格把关（默认，见坑就拦）</option>
+            <option value="balanced">标准把关（重大风险才拦）</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="form-row-two">
+        <div class="form-row">
+          <label for="setting-tier">Service Tier</label>
+          <input id="setting-tier" type="text" placeholder="例如 priority" />
+        </div>
+        <div class="form-row">
+          <label for="setting-timeout">单次超时上限（秒）</label>
+          <input id="setting-timeout" type="number" min="20" max="600" />
+        </div>
+      </div>
+
+      <div class="form-row">
+        <label for="setting-rules">长期个人守则（每次核对与拆解都会自动带上）</label>
+        <textarea id="setting-rules" rows="3" placeholder="例如：涉及删文件必须先备份；不推翻现有结构。"></textarea>
+      </div>
+
+      <div id="settings-save-msg" class="save-msg hidden"></div>
+
+      <div class="modal-footer">
+        <button type="submit" class="btn btn-primary">保存设置</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/app.js" type="module"></script>
+</body>
+</html>
