@@ -432,13 +432,17 @@ function renderPreviewArea(task) {
   }
 
   const cardsHtml = renderVersionCardsHtml(versions, state.selectedPreviewVersionId, null);
+  const gridClass = versions.length === 1 ? 'preview-compare-grid is-single' : 'preview-compare-grid';
+  const legacyHeading = versions.length === 1
+    ? '已有这 1 种产品样子（点上方按钮可直接出首推）'
+    : `已有这 ${versions.length} 种做出来的产品样子（点上方按钮可一次出齐首推）`;
   area.innerHTML = `
     <div class="block-card preview-stage-card">
       <h3>
-        <span>已有这 ${versions.length} 种做出来的产品样子（点上方按钮可一次出齐首推）${renderFilesReadPill(preview.filesRead)}</span>
+        <span>${legacyHeading}${renderFilesReadPill(preview.filesRead)}</span>
         <span class="timer-text" style="display:inline-block;">${preview.durationMs ? `耗时 ${(preview.durationMs / 1000).toFixed(1)}s` : ''}</span>
       </h3>
-      <div class="preview-compare-grid">
+      <div class="${gridClass}">
         ${cardsHtml}
       </div>
       <div class="input-toolbar" style="margin-top:10px;">
@@ -855,23 +859,28 @@ function renderLatestAuditResult(task) {
     ? `<span class="chosen-side-pill" id="audit-chosen-pill">当前定调：「${escapeHtml(sideLabelText)}」</span>`
     : '';
 
-  // 1. 结论置顶
+  // 1. 现阶段情况说明置顶
   parts.push(`
     <div class="verdict-banner ${bannerClass}">
       <span class="verdict-tag">${escapeHtml(r.verdictLabel || r.verdict)} · 来自 ${escapeHtml(latest.aiSource)}${latest.durationMs ? ` · 耗时 ${(latest.durationMs / 1000).toFixed(1)}s` : ''}</span>${renderFilesReadPill(latest.filesRead)}${sideBadge}
+      <div class="verdict-kicker">现阶段这件事到底是怎么回事</div>
       <div class="verdict-headline">${escapeHtml(r.oneLineConclusion || '')}</div>
     </div>
   `);
 
-  // 2. 产品样子对比卡片（与首推同一步一次出齐，可直接点换）
+  // 2. 产品样子对比卡片（与首推同一步一次出齐，多版时可直接点换）
   if (versions.length > 0) {
     const cardsHtml = renderVersionCardsHtml(versions, state.selectedPreviewVersionId, recommendedVer?.id || null);
+    const gridClass = versions.length === 1 ? 'preview-compare-grid is-single' : 'preview-compare-grid';
+    const cardsTitle = versions.length === 1
+      ? '照目前回复做出来的产品样子（当前只有这 1 种方案）'
+      : `这 ${versions.length} 种做出来的产品样子（已默认选中工具首推，想换别的直接点卡片）`;
     parts.push(`
       <div class="block-card preview-stage-card">
         <h3>
-          <span>这 ${versions.length} 种做出来的产品样子（已默认选中工具首推，想换别的直接点卡片）</span>
+          <span>${cardsTitle}</span>
         </h3>
-        <div class="preview-compare-grid">
+        <div class="${gridClass}">
           ${cardsHtml}
         </div>
       </div>

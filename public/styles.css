@@ -535,9 +535,18 @@ textarea:focus, input:focus, select:focus {
   background: rgba(255, 255, 255, 0.75);
 }
 
-.verdict-headline {
-  font-size: 15px;
+.verdict-kicker {
+  font-size: 12px;
   font-weight: 700;
+  color: var(--text-sub);
+  margin: 6px 0 4px;
+}
+
+.verdict-headline {
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.65;
+  white-space: pre-line;
 }
 
 .verdict-sub {
@@ -1301,6 +1310,10 @@ textarea:focus, input:focus, select:focus {
   grid-template-columns: 1fr 1fr;
   gap: 12px;
   margin-top: 8px;
+}
+
+.preview-compare-grid.is-single {
+  grid-template-columns: 1fr;
 }
 
 .product-picture-card {

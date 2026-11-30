@@ -310,7 +310,12 @@ test('prompts 在未确认前分两步（先出猜测选项，再提出需求）
     aiSource: 'ChatGPT'
   });
   assert.match(auditPrompt, /productVersions/);
+  assert.match(auditPrompt, /1–4 个产品样子/);
+  assert.match(auditPrompt, /只输出 1 个版本/);
+  assert.match(auditPrompt, /严禁你自己在对面 AI 回复之外脑补/);
   assert.match(auditPrompt, /recommendedVersionId/);
+  assert.match(auditPrompt, /现阶段这件事到底是怎么回事/);
+  assert.match(auditPrompt, /不要在 oneLineConclusion 里直接写下一步动作命令/);
   assert.match(auditPrompt, /recommendedOptionId/);
   assert.match(auditPrompt, /keyIssues/);
   assert.match(auditPrompt, /suggestionBreakdowns/);
@@ -743,6 +748,74 @@ test('HTTP API v2.1：一步一次出齐多版产品样子（含默认首推） 
     const chatData = await chatRes.json();
     assert.equal(chatData.task.chatMessages.length, 1);
     assert.match(chatData.turn.assistantReply, /紧挨着/);
+
+    // 5. 验证只有 1 个方案（productVersions 长度为 1）也能正常保存和返回
+    const singleApp = createApp({
+      dataDir: tmpDir,
+      runner: async ({ kind }) => {
+        if (kind === 'audit') {
+          return {
+            durationMs: 110,
+            data: {
+              taskTitle: '完全一致的单方案测试',
+              recommendedVersionId: 'ver_user',
+              productVersions: [
+                {
+                  id: 'ver_user',
+                  sourceType: 'user',
+                  badgeLabel: '一致做法',
+                  headline: '按你要求只摆先改项与风险',
+                  whatItLooksLike: '打开第一眼只看先改哪条和紧跟的重要风险，没有多余内容。',
+                  keyDifference: '对面 AI 已经按你的需要做，无需强拆两版'
+                }
+              ],
+              verdict: 'landing',
+              verdictLabel: '已对齐，按这一版做即可',
+              oneLineConclusion: '对面 AI 已经照你要的样子给了，直接按这 1 版往下做就行。',
+              recommendedOptionId: 'opt_1',
+              decisionOptions: [
+                {
+                  id: 'opt_1',
+                  title: '直接按这一版出示例',
+                  isRecommended: true,
+                  whatYouDoNext: '让它用当前周报示例写出这一版全文。',
+                  tradeoff: '无额外折腾。',
+                  commandFocus: '按已有结构输出示例'
+                }
+              ],
+              keyIssues: [],
+              suggestionBreakdowns: [],
+              userBlindSpotNote: ''
+            }
+          };
+        }
+        return { durationMs: 80, data: { reply: 'ok' } };
+      },
+      healthCheck: async () => ({ ok: true, loggedIn: true })
+    });
+    let singleServer;
+    try {
+      await new Promise((resolve) => {
+        singleServer = singleApp.listen(0, '127.0.0.1', resolve);
+      });
+      const singleUrl = `http://127.0.0.1:${singleServer.address().port}`;
+      const { task: taskSingle } = await fetch(`${singleUrl}/api/tasks`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({})
+      }).then((r) => r.json());
+      const singleAuditRes = await fetch(`${singleUrl}/api/tasks/${taskSingle.id}/audit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ aiReply: '已完全按你要求只给先改项和紧跟风险' })
+      });
+      assert.equal(singleAuditRes.status, 200);
+      const singleAuditData = await singleAuditRes.json();
+      assert.equal(singleAuditData.audit.result.productVersions.length, 1);
+      assert.equal(singleAuditData.audit.result.recommendedVersionId, 'ver_user');
+    } finally {
+      if (singleServer) singleServer.close();
+    }
 
     const clearChatRes = await fetch(`${baseUrl}/api/tasks/${task2.id}/chat`, {
       method: 'DELETE'
