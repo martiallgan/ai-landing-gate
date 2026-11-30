@@ -9,7 +9,7 @@ const state = {
   auditBusy: false,
   replyBusy: false,
   chatBusy: false,
-  selectedPreviewSide: null,
+  selectedPreviewVersionId: null,
   selectedPreviewId: null,
   selectedDecisionId: null,
   selectedDecisionAuditId: null
@@ -327,6 +327,46 @@ function renderGateHistory() {
   // v2.1 去掉了左栏多轮问卷历史
 }
 
+function normalizePreviewVersions(pr) {
+  if (!pr || typeof pr !== 'object') return [];
+  if (Array.isArray(pr.productVersions) && pr.productVersions.length > 0) {
+    return pr.productVersions
+      .filter((v) => v && typeof v === 'object')
+      .map((v, idx) => ({
+        id: String(v.id || `ver_${idx + 1}`),
+        sourceType: v.sourceType === 'ai' || v.sourceType === 'user' || v.sourceType === 'alternative'
+          ? v.sourceType
+          : 'alternative',
+        badgeLabel: String(v.badgeLabel || (v.sourceType === 'ai' ? 'AI 主推做法' : v.sourceType === 'user' ? '按你的需要' : `其他方案 ${idx + 1}`)),
+        headline: String(v.headline || ''),
+        whatItLooksLike: String(v.whatItLooksLike || ''),
+        keyDifference: String(v.keyDifference || '')
+      }));
+  }
+  const legacy = [];
+  if (pr.aiVersion && typeof pr.aiVersion === 'object') {
+    legacy.push({
+      id: 'ver_ai',
+      sourceType: 'ai',
+      badgeLabel: '照对面 AI 建议做出来的样子',
+      headline: String(pr.aiVersion.headline || ''),
+      whatItLooksLike: String(pr.aiVersion.whatItLooksLike || ''),
+      keyDifference: String(pr.aiVersion.keyDifference || '')
+    });
+  }
+  if (pr.userVersion && typeof pr.userVersion === 'object') {
+    legacy.push({
+      id: 'ver_user',
+      sourceType: 'user',
+      badgeLabel: '按你的需要做出来的样子',
+      headline: String(pr.userVersion.headline || ''),
+      whatItLooksLike: String(pr.userVersion.whatItLooksLike || ''),
+      keyDifference: String(pr.userVersion.keyDifference || '')
+    });
+  }
+  return legacy;
+}
+
 function renderPreviewArea(task) {
   const area = el('preview-result-area');
   const preview = task.latestPreview;
@@ -336,51 +376,64 @@ function renderPreviewArea(task) {
     return;
   }
 
-  const pr = preview.result;
-  const aiV = pr.aiVersion || {};
-  const uV = pr.userVersion || {};
+  const versions = normalizePreviewVersions(preview.result);
+  if (versions.length === 0) {
+    area.classList.add('hidden');
+    area.innerHTML = '';
+    return;
+  }
 
-  // 若当前 preview 已切走，重置 selectedPreviewSide；若最新的 audit 就是基于当前 preview 生成且尚未手动切换，回显上次选择
+  // 若当前 preview 已切走，重置 selectedPreviewVersionId；若最新的 audit 就是基于当前 preview 生成且尚未手动切换，回显上次选择
   if (state.selectedPreviewId !== preview.id) {
     state.selectedPreviewId = preview.id;
     const audits = Array.isArray(task.audits) ? task.audits : [];
     const latestAudit = audits.length > 0 ? audits[audits.length - 1] : null;
-    if (latestAudit && latestAudit.aiReply === preview.aiReply && (latestAudit.chosenSide === 'ai' || latestAudit.chosenSide === 'user')) {
-      state.selectedPreviewSide = latestAudit.chosenSide;
+    if (latestAudit && latestAudit.aiReply === preview.aiReply) {
+      const matched = latestAudit.chosenVersion?.id
+        ? versions.find((v) => v.id === latestAudit.chosenVersion.id)
+        : versions.find((v) => v.sourceType === latestAudit.chosenSide);
+      state.selectedPreviewVersionId = matched ? matched.id : null;
     } else {
-      state.selectedPreviewSide = null;
+      state.selectedPreviewVersionId = null;
     }
   }
 
-  const aiSel = state.selectedPreviewSide === 'ai';
-  const userSel = state.selectedPreviewSide === 'user';
+  const cardsHtml = versions
+    .map((v) => {
+      const isSel = state.selectedPreviewVersionId === v.id;
+      const sideClass = v.sourceType === 'user'
+        ? 'is-user-side'
+        : v.sourceType === 'alternative'
+          ? 'is-alt-side'
+          : '';
+      const kindClass = v.sourceType === 'user'
+        ? 'kind-user'
+        : v.sourceType === 'alternative'
+          ? 'kind-alt'
+          : 'kind-ai';
+      const diffTitle = v.sourceType === 'user' ? '守住了什么：' : '关键区别：';
+      return `
+        <button type="button" class="product-picture-card ${sideClass} ${isSel ? 'selected' : ''}" data-version-id="${escapeHtml(v.id)}" aria-pressed="${isSel ? 'true' : 'false'}">
+          <div class="product-card-top">
+            <span class="product-card-kind ${kindClass}">${escapeHtml(v.badgeLabel)}</span>
+            <span class="product-card-pick">${isSel ? '✓ 已选' : '点选这版'}</span>
+          </div>
+          <div class="product-card-headline">${escapeHtml(v.headline)}</div>
+          <div class="product-card-body">${escapeHtml(v.whatItLooksLike)}</div>
+          <div class="product-card-diff"><strong>${diffTitle}</strong>${escapeHtml(v.keyDifference)}</div>
+        </button>
+      `;
+    })
+    .join('');
 
   area.innerHTML = `
     <div class="block-card preview-stage-card">
       <h3>
-        <span>第一步：先看清这两种做出来的产品样子，点选你要哪一种${renderFilesReadPill(preview.filesRead)}</span>
+        <span>第一步：先看清这 ${versions.length} 种做出来的产品样子，点选你要哪一版${renderFilesReadPill(preview.filesRead)}</span>
         <span class="timer-text" style="display:inline-block;">${preview.durationMs ? `耗时 ${(preview.durationMs / 1000).toFixed(1)}s` : ''}</span>
       </h3>
       <div class="preview-compare-grid">
-        <button type="button" class="product-picture-card ${aiSel ? 'selected' : ''}" data-side="ai" aria-pressed="${aiSel ? 'true' : 'false'}">
-          <div class="product-card-top">
-            <span class="product-card-kind kind-ai">照对面 AI 建议做出来的样子</span>
-            <span class="product-card-pick">${aiSel ? '✓ 已选' : '点选这个样子'}</span>
-          </div>
-          <div class="product-card-headline">${escapeHtml(aiV.headline || '')}</div>
-          <div class="product-card-body">${escapeHtml(aiV.whatItLooksLike || '')}</div>
-          <div class="product-card-diff"><strong>最明显的差别：</strong>${escapeHtml(aiV.keyDifference || '')}</div>
-        </button>
-
-        <button type="button" class="product-picture-card is-user-side ${userSel ? 'selected' : ''}" data-side="user" aria-pressed="${userSel ? 'true' : 'false'}">
-          <div class="product-card-top">
-            <span class="product-card-kind kind-user">按你的需要做出来的样子</span>
-            <span class="product-card-pick">${userSel ? '✓ 已选' : '点选这个样子'}</span>
-          </div>
-          <div class="product-card-headline">${escapeHtml(uV.headline || '')}</div>
-          <div class="product-card-body">${escapeHtml(uV.whatItLooksLike || '')}</div>
-          <div class="product-card-diff"><strong>守住了什么：</strong>${escapeHtml(uV.keyDifference || '')}</div>
-        </button>
+        ${cardsHtml}
       </div>
       <div class="input-toolbar" style="margin-top:10px;">
         <button type="button" class="btn btn-accent" id="btn-run-audit">按我选的样子，拆解并给出首推方向</button>
@@ -392,15 +445,15 @@ function renderPreviewArea(task) {
 
   area.querySelectorAll('.product-picture-card').forEach((card) => {
     card.addEventListener('click', () => {
-      const side = card.dataset.side;
-      if (side !== 'ai' && side !== 'user') return;
-      state.selectedPreviewSide = side;
+      const versionId = card.dataset.versionId;
+      if (!versionId) return;
+      state.selectedPreviewVersionId = versionId;
       area.querySelectorAll('.product-picture-card').forEach((c) => {
-        const isCurrent = c.dataset.side === side;
+        const isCurrent = c.dataset.versionId === versionId;
         c.classList.toggle('selected', isCurrent);
         c.setAttribute('aria-pressed', isCurrent ? 'true' : 'false');
         const tag = c.querySelector('.product-card-pick');
-        if (tag) tag.textContent = isCurrent ? '✓ 已选' : '点选这个样子';
+        if (tag) tag.textContent = isCurrent ? '✓ 已选' : '点选这版';
       });
     });
   });
@@ -745,11 +798,21 @@ function renderLatestAuditResult(task) {
   }
 
   const parts = [];
-  const sideBadge = latest.chosenSide === 'ai'
-    ? '<span class="chosen-side-pill">已按「照对面 AI 做出来的样子」定方向</span>'
-    : latest.chosenSide === 'user'
-      ? '<span class="chosen-side-pill">已按「按你的需要做出来的样子」定方向</span>'
-      : '';
+  const chosenVer = latest.chosenVersion && typeof latest.chosenVersion === 'object'
+    ? latest.chosenVersion
+    : null;
+  const sideLabelText = chosenVer?.headline
+    ? `${chosenVer.badgeLabel || '已选方案'}：${chosenVer.headline}`
+    : latest.chosenSide === 'ai'
+      ? '照对面 AI 做出来的样子'
+      : latest.chosenSide === 'user'
+        ? '按你的需要做出来的样子'
+        : latest.chosenSide === 'alternative'
+          ? '其他备选方案做出来的样子'
+          : '';
+  const sideBadge = sideLabelText
+    ? `<span class="chosen-side-pill">已按「${escapeHtml(sideLabelText)}」定方向</span>`
+    : '';
 
   // 1. 结论置顶
   parts.push(`
@@ -966,7 +1029,7 @@ function renderTaskChat(task) {
 
 function selectTask(taskId) {
   state.activeTaskId = taskId;
-  state.selectedPreviewSide = null;
+  state.selectedPreviewVersionId = null;
   state.selectedPreviewId = null;
   state.selectedDecisionId = null;
   state.selectedDecisionAuditId = null;
@@ -1098,7 +1161,7 @@ async function handleRunPreview() {
     const idx = state.tasks.findIndex((t) => t.id === updated.id);
     if (idx !== -1) state.tasks[idx] = updated;
     state.selectedPreviewId = updated.latestPreview?.id || null;
-    state.selectedPreviewSide = null;
+    state.selectedPreviewVersionId = null;
 
     renderTaskList();
     renderWorkspace();
@@ -1121,9 +1184,13 @@ async function handleRunAudit() {
   const errBox = el('audit-error');
   errBox.classList.add('hidden');
 
-  if (task.latestPreview && state.selectedPreviewSide !== 'ai' && state.selectedPreviewSide !== 'user') {
-    showToast('请先点选一张你想要的产品样子');
-    errBox.textContent = '请先在上面两张产品样子里点选一张，再点「按我选的样子，拆解并给出首推方向」。';
+  const previewVersions = task.latestPreview?.result
+    ? normalizePreviewVersions(task.latestPreview.result)
+    : [];
+  const chosenVersion = previewVersions.find((v) => v.id === state.selectedPreviewVersionId) || null;
+  if (previewVersions.length > 0 && !chosenVersion) {
+    showToast('请先点选一版你想要的产品样子');
+    errBox.textContent = '请先在上面的产品样子卡片里点选一版，再点「按我选的样子，拆解并给出首推方向」。';
     errBox.classList.remove('hidden');
     return;
   }
@@ -1151,7 +1218,8 @@ async function handleRunAudit() {
         promptSent,
         aiReply,
         roughGoal,
-        chosenSide: state.selectedPreviewSide || '',
+        chosenSide: chosenVersion?.sourceType || '',
+        chosenVersion,
         productPreview: task.latestPreview?.result || null
       })
     });

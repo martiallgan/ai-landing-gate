@@ -254,9 +254,9 @@ test('prompts 在未确认前分两步（先出猜测选项，再提出需求）
     aiReply: '把风险折叠进详情',
     aiSource: 'ChatGPT'
   });
-  assert.match(previewPrompt, /第 1 步：只对比两张产品样子/);
-  assert.match(previewPrompt, /aiVersion/);
-  assert.match(previewPrompt, /userVersion/);
+  assert.match(previewPrompt, /第 1 步：只对比产品样子/);
+  assert.match(previewPrompt, /productVersions/);
+  assert.match(previewPrompt, /alternative/);
 
   const auditPrompt = buildAuditPrompt({
     task: {
@@ -268,10 +268,42 @@ test('prompts 在未确认前分两步（先出猜测选项，再提出需求）
       }
     },
     roughGoal: '把风险留在首改项旁边',
-    chosenSide: 'user',
+    chosenSide: 'alternative',
+    chosenVersion: {
+      id: 'ver_alt_1',
+      sourceType: 'alternative',
+      badgeLabel: '备选：折叠抽屉版',
+      headline: '首改项旁带抽屉按钮',
+      whatItLooksLike: '首改项常显，其余风险可一键展开',
+      keyDifference: '既不遮挡首改项又随时可看'
+    },
     productPreview: {
-      aiVersion: { headline: '折叠风险版', whatItLooksLike: '风险藏在详情里' },
-      userVersion: { headline: '风险常显版', whatItLooksLike: '首改项旁直接露风险' }
+      productVersions: [
+        {
+          id: 'ver_ai',
+          sourceType: 'ai',
+          badgeLabel: 'AI 主推做法',
+          headline: '折叠风险版',
+          whatItLooksLike: '风险藏在详情里',
+          keyDifference: '不点开看不见风险'
+        },
+        {
+          id: 'ver_user',
+          sourceType: 'user',
+          badgeLabel: '按你的需要',
+          headline: '风险常显版',
+          whatItLooksLike: '首改项旁直接露风险',
+          keyDifference: '风险常显不藏着'
+        },
+        {
+          id: 'ver_alt_1',
+          sourceType: 'alternative',
+          badgeLabel: '备选：折叠抽屉版',
+          headline: '首改项旁带抽屉按钮',
+          whatItLooksLike: '首改项常显，其余风险可一键展开',
+          keyDifference: '既不遮挡首改项又随时可看'
+        }
+      ]
     },
     promptSent: '帮我选先改哪条',
     aiReply: '我给你做一套全新的五步流程框架文档！',
@@ -281,9 +313,22 @@ test('prompts 在未确认前分两步（先出猜测选项，再提出需求）
   assert.match(auditPrompt, /keyIssues/);
   assert.match(auditPrompt, /suggestionBreakdowns/);
   assert.match(auditPrompt, /必须只有 1 项/);
-  assert.match(auditPrompt, /用户刚刚点选了：按你的需要做出来的产品样子/);
+  assert.match(auditPrompt, /用户刚刚点选了：备选：折叠抽屉版 — 首改项旁带抽屉按钮/);
   assert.match(auditPrompt, /禁止抠字眼/);
   assert.match(auditPrompt, /严禁把“不读文件”/);
+
+  // 兼容旧版 2 卡预览数据（aiVersion / userVersion）
+  const legacyAuditPrompt = buildAuditPrompt({
+    task: { anchorConfirmed: false, anchor: { realGoal: '旧版兼容', doneCriteria: '', hardBoundaries: [] } },
+    chosenSide: 'user',
+    productPreview: {
+      aiVersion: { headline: '旧 AI 版', whatItLooksLike: '旧版 AI 描述', keyDifference: '差异1' },
+      userVersion: { headline: '旧用户版', whatItLooksLike: '旧版用户描述', keyDifference: '差异2' }
+    },
+    aiReply: '旧版回复'
+  });
+  assert.match(legacyAuditPrompt, /照对面 AI 做出来的样子（旧 AI 版）/);
+  assert.match(legacyAuditPrompt, /按你的需要做出来的样子（旧用户版）/);
 
   const replyPrompt = buildReplyCommandPrompt({
     task: { anchor: { realGoal: '旧需求', doneCriteria: '', hardBoundaries: [] } },
@@ -358,8 +403,10 @@ test('prompts 在未确认前分两步（先出猜测选项，再提出需求）
       },
       latestPreview: {
         result: {
-          aiVersion: { headline: '对面版', whatItLooksLike: '只给总结不留依据' },
-          userVersion: { headline: '你的版', whatItLooksLike: '每条纠偏都留依据' }
+          productVersions: [
+            { id: 'ver_ai', sourceType: 'ai', badgeLabel: 'AI 主推', headline: '对面版', whatItLooksLike: '只给总结不留依据', keyDifference: '短但缺依据' },
+            { id: 'ver_user', sourceType: 'user', badgeLabel: '按你需要', headline: '你的版', whatItLooksLike: '每条纠偏都留依据', keyDifference: '可追溯' }
+          ]
         }
       },
       chatMessages: [{ userMessage: '先看哪段', assistantReply: '先看 T75' }]
@@ -367,7 +414,7 @@ test('prompts 在未确认前分两步（先出猜测选项，再提出需求）
     message: '接下来怎么改'
   });
   assert.match(chatPrompt, /讲短故事线/);
-  assert.match(chatPrompt, /第 1 步两张产品样子对比/);
+  assert.match(chatPrompt, /第 1 步各版本产品样子对比/);
   assert.match(chatPrompt, /每条纠偏都留依据/);
   assert.match(chatPrompt, /先看 T75/);
   assert.match(chatPrompt, /接下来怎么改/);
@@ -402,7 +449,7 @@ test('fileContext 正确识别中文路径、读取目录并严格跳过敏感�
   }
 });
 
-test('HTTP API v2.1：无需前置问卷即可对比两张产品样子 -> 选边拆解出唯一首推 -> 生成回复与沟通细节', async () => {
+test('HTTP API v2.1：无需前置问卷即可对比多版产品样子（含其他方案） -> 选定第 3 版拆解出唯一首推 -> 生成回复与沟通细节', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-api-'));
   let server;
   try {
@@ -448,16 +495,32 @@ test('HTTP API v2.1：无需前置问卷即可对比两张产品样子 -> 选边
           durationMs: 210,
           data: {
             taskTitle: '周报先改哪一条',
-            aiVersion: {
-              headline: '把风险收进折叠区',
-              whatItLooksLike: '打开只看一条先改建议，所有风险和原因都折叠在下面按钮里。',
-              keyDifference: '赶时间不展开就看不见换项风险'
-            },
-            userVersion: {
-              headline: '重要风险留在首改项旁边',
-              whatItLooksLike: '打开第一眼看到先改哪一条，旁边直接写明会换项的重要风险。',
-              keyDifference: '重要风险直接露在外面，不用再点开找'
-            }
+            productVersions: [
+              {
+                id: 'ver_ai',
+                sourceType: 'ai',
+                badgeLabel: 'AI 主推做法',
+                headline: '把风险收进折叠区',
+                whatItLooksLike: '打开只看一条先改建议，所有风险和原因都折叠在下面按钮里。',
+                keyDifference: '赶时间不展开就看不见换项风险'
+              },
+              {
+                id: 'ver_user',
+                sourceType: 'user',
+                badgeLabel: '按你的需要',
+                headline: '重要风险留在首改项旁边',
+                whatItLooksLike: '打开第一眼看到先改哪一条，旁边直接写明会换项的重要风险。',
+                keyDifference: '重要风险直接露在外面，不用再点开找'
+              },
+              {
+                id: 'ver_alt_1',
+                sourceType: 'alternative',
+                badgeLabel: '备选：高危常显+细节折叠',
+                headline: '高风险外露、其余折进抽屉',
+                whatItLooksLike: '开头摆出唯一首改项和 1 条会改变顺序的高危风险，其他背景与例子折叠进抽屉。',
+                keyDifference: '既保证首屏极简，又不会看漏换项警告'
+              }
+            ]
           }
         };
       }
@@ -556,7 +619,7 @@ test('HTTP API v2.1：无需前置问卷即可对比两张产品样子 -> 选边
     const quickData = await quickRes.json();
     assert.match(quickData.round.result.promptForAi, /挑出最急的一条/);
 
-    // 2. 第 1 步：新建任务直接对比两张产品样子
+    // 2. 第 1 步：新建任务直接对比多版产品样子（含备选方案）
     const { task: task2 } = await fetch(`${baseUrl}/api/tasks`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -575,19 +638,23 @@ test('HTTP API v2.1：无需前置问卷即可对比两张产品样子 -> 选边
     assert.equal(previewRes.status, 200);
     const previewData = await previewRes.json();
     assert.equal(previewData.task.title, '周报先改哪一条');
-    assert.equal(previewData.preview.result.userVersion.headline, '重要风险留在首改项旁边');
+    assert.equal(previewData.preview.result.productVersions.length, 3);
+    assert.equal(previewData.preview.result.productVersions[2].id, 'ver_alt_1');
 
-    // 3. 第 2 步：选定右边样子拆解并给出唯一首推（可不重传 aiReply，直接复用 preview）
+    // 3. 第 2 步：选定第 3 个备选方案拆解并给出唯一首推（可不重传 aiReply，直接复用 preview）
+    const chosenAlt = previewData.preview.result.productVersions[2];
     const auditRes = await fetch(`${baseUrl}/api/tasks/${task2.id}/audit`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        chosenSide: 'user'
+        chosenSide: chosenAlt.sourceType,
+        chosenVersion: chosenAlt
       })
     });
     assert.equal(auditRes.status, 200);
     const auditData = await auditRes.json();
-    assert.equal(auditData.audit.chosenSide, 'user');
+    assert.equal(auditData.audit.chosenSide, 'alternative');
+    assert.equal(auditData.audit.chosenVersion.id, 'ver_alt_1');
     assert.equal(auditData.audit.result.decisionOptions.length, 1);
     assert.equal(auditData.audit.result.recommendedOptionId, 'opt_1');
 

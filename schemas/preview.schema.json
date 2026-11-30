@@ -2,27 +2,35 @@
   "type": "object",
   "properties": {
     "taskTitle": { "type": "string" },
-    "aiVersion": {
-      "type": "object",
-      "properties": {
-        "headline": { "type": "string" },
-        "whatItLooksLike": { "type": "string" },
-        "keyDifference": { "type": "string" }
-      },
-      "required": ["headline", "whatItLooksLike", "keyDifference"],
-      "additionalProperties": false
-    },
-    "userVersion": {
-      "type": "object",
-      "properties": {
-        "headline": { "type": "string" },
-        "whatItLooksLike": { "type": "string" },
-        "keyDifference": { "type": "string" }
-      },
-      "required": ["headline", "whatItLooksLike", "keyDifference"],
-      "additionalProperties": false
+    "productVersions": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 4,
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "sourceType": {
+            "type": "string",
+            "enum": ["ai", "user", "alternative"]
+          },
+          "badgeLabel": { "type": "string" },
+          "headline": { "type": "string" },
+          "whatItLooksLike": { "type": "string" },
+          "keyDifference": { "type": "string" }
+        },
+        "required": [
+          "id",
+          "sourceType",
+          "badgeLabel",
+          "headline",
+          "whatItLooksLike",
+          "keyDifference"
+        ],
+        "additionalProperties": false
+      }
     }
   },
-  "required": ["taskTitle", "aiVersion", "userVersion"],
+  "required": ["taskTitle", "productVersions"],
   "additionalProperties": false
 }

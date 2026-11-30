@@ -371,7 +371,14 @@ export function createApp({
       const aiSource = typeof body.aiSource === 'string' && body.aiSource.trim()
         ? body.aiSource.trim()
         : (fallbackPreview?.aiSource || '其他 AI');
-      const chosenSide = body.chosenSide === 'ai' || body.chosenSide === 'user' ? body.chosenSide : '';
+      const chosenVersion = body.chosenVersion && typeof body.chosenVersion === 'object'
+        ? body.chosenVersion
+        : null;
+      const chosenSide = ['ai', 'user', 'alternative'].includes(body.chosenSide)
+        ? body.chosenSide
+        : (chosenVersion && ['ai', 'user', 'alternative'].includes(chosenVersion.sourceType)
+            ? chosenVersion.sourceType
+            : '');
       const productPreview = body.productPreview && typeof body.productPreview === 'object'
         ? body.productPreview
         : (fallbackPreview?.result || null);
@@ -395,6 +402,7 @@ export function createApp({
         aiSource,
         roughGoal,
         chosenSide,
+        chosenVersion,
         productPreview,
         fileContext,
         settings
@@ -413,6 +421,7 @@ export function createApp({
         aiReply,
         roughGoal,
         chosenSide,
+        chosenVersion,
         productPreview,
         filesRead: fileContext.filesRead,
         result,

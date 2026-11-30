@@ -1322,6 +1322,11 @@ textarea:focus, input:focus, select:focus {
   background: #f8fcfa;
 }
 
+.product-picture-card.is-alt-side {
+  border-color: #d6c8ad;
+  background: #fdfaf3;
+}
+
 .product-picture-card:hover {
   border-color: #9b886c;
   background: #fcfaf5;
@@ -1355,6 +1360,11 @@ textarea:focus, input:focus, select:focus {
 .kind-user {
   background: #1f5f46;
   color: #ffffff;
+}
+
+.kind-alt {
+  background: #e5d8bd;
+  color: #5b451f;
 }
 
 .product-card-pick {

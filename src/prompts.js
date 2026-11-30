@@ -226,7 +226,50 @@ export function buildGatePrompt({
 }
 
 /**
- * 构建第 1 步对比提示词：客观画出「照对面 AI 做出来的产品样子」vs「按你的需要做出来的产品样子」，不下结论。
+ * 将第 1 步预览结果归一化为产品版本列表，兼容旧版 { aiVersion, userVersion } 与新版 { productVersions }。
+ */
+export function normalizePreviewVersions(previewResult) {
+  if (!previewResult || typeof previewResult !== 'object') return [];
+  if (Array.isArray(previewResult.productVersions) && previewResult.productVersions.length > 0) {
+    return previewResult.productVersions
+      .filter((item) => item && typeof item === 'object')
+      .map((item, idx) => ({
+        id: String(item.id || `ver_${idx + 1}`).trim() || `ver_${idx + 1}`,
+        sourceType: item.sourceType === 'ai' || item.sourceType === 'user' || item.sourceType === 'alternative'
+          ? item.sourceType
+          : 'alternative',
+        badgeLabel: String(item.badgeLabel || (item.sourceType === 'ai' ? 'AI 主推做法' : item.sourceType === 'user' ? '按你的需要' : `其他方案 ${idx + 1}`)).trim(),
+        headline: String(item.headline || '').trim(),
+        whatItLooksLike: String(item.whatItLooksLike || '').trim(),
+        keyDifference: String(item.keyDifference || '').trim()
+      }));
+  }
+  const legacy = [];
+  if (previewResult.aiVersion && typeof previewResult.aiVersion === 'object') {
+    legacy.push({
+      id: 'ver_ai',
+      sourceType: 'ai',
+      badgeLabel: '照对面 AI 做出来的样子',
+      headline: String(previewResult.aiVersion.headline || '').trim(),
+      whatItLooksLike: String(previewResult.aiVersion.whatItLooksLike || '').trim(),
+      keyDifference: String(previewResult.aiVersion.keyDifference || '').trim()
+    });
+  }
+  if (previewResult.userVersion && typeof previewResult.userVersion === 'object') {
+    legacy.push({
+      id: 'ver_user',
+      sourceType: 'user',
+      badgeLabel: '按你的需要做出来的样子',
+      headline: String(previewResult.userVersion.headline || '').trim(),
+      whatItLooksLike: String(previewResult.userVersion.whatItLooksLike || '').trim(),
+      keyDifference: String(previewResult.userVersion.keyDifference || '').trim()
+    });
+  }
+  return legacy;
+}
+
+/**
+ * 构建第 1 步对比提示词：客观画出所有有实质区别的产品样子（2–4 个），不下结论。
  */
 export function buildPreviewPrompt({
   task,
@@ -248,18 +291,21 @@ export function buildPreviewPrompt({
     PATH_AND_NO_NITPICK_RULE,
     PLAIN_SPEECH_RULE,
     '',
-    '当前是【第 1 步：只对比两张产品样子，绝不提前下结论或教用户改不改】。',
-    '请分别把下面两种做法做出来的最终东西写清楚，让用户一眼二选一：',
+    '当前是【第 1 步：只对比产品样子，绝不提前下结论或教用户改不改】。',
+    '请把所有有实质区别的做法做出来的最终产品样子分别写清楚，输出到 productVersions 数组（2–4 个），让用户一眼选一个：',
     '1. taskTitle：用 6–14 个日常汉字概括这件事叫什么。',
-    '2. aiVersion（照对面 AI 的建议做，最后产品长这样）：',
-    '   - headline：1 句极短标题（不超过 18 字）。',
-    '   - whatItLooksLike：2–3 句日常大白话，说清照对面 AI 原话做出来，用户打开第一眼看到什么、多出了什么、缺了什么。',
-    '   - keyDifference：1 句直说这版和用户想法最明显的 1 处不同或隐藏做法。',
-    '3. userVersion（按你的需要做，最后产品长这样）：',
-    '   - headline：1 句极短标题（不超过 18 字）。',
-    '   - whatItLooksLike：2–3 句日常大白话，说清按用户真正想要的做出来，打开第一眼看到什么、怎么一步步用。',
-    '   - keyDifference：1 句直说这版守住了用户最在意的哪件事（如果有地方是按你的需求补齐的也直说）。',
-    '4. 全篇严禁出现空词：' + FORBIDDEN_BUZZWORDS.join('、') + '。',
+    '2. productVersions（2–4 个版本对象，按实际可行方案个数输出，不硬凑空泛版本）：',
+    '   - 必须包含 1 个 sourceType 为 "ai" 的版本：照对面 AI 主推做法做，最后产品长这样（badgeLabel 例如："AI 主推做法"）。',
+    '   - 必须包含 1 个 sourceType 为 "user" 的版本：按你写的需求做，最后产品长这样（badgeLabel 例如："按你的需要"）。',
+    '   - 如果对面 AI 的回复里还给了备选方向、折中办法，或者你能一眼看出第 3/4 个明显不同的可行做法（例如折叠细节、状态标签、两步交互等不同产品形态），再补充 1–2 个 sourceType 为 "alternative" 的版本（badgeLabel 写清特点，如 "备选：折叠抽屉版" / "折中：标签优先版"）；如果实在没有别的值得单列的区别做法，就只输出 2 个，绝不硬凑。',
+    '   - 每个版本必填 6 个字段：',
+    '     * id：唯一短编号，如 "ver_ai"、"ver_user"、"ver_alt_1"、"ver_alt_2"。',
+    '     * sourceType："ai" | "user" | "alternative"。',
+    '     * badgeLabel：4–10 个汉字标签，一眼看清这是哪一种方案。',
+    '     * headline：1 句极短标题（不超过 18 字）。',
+    '     * whatItLooksLike：2–3 句日常大白话，说清照这个做法做出来，用户打开第一眼看到什么、多出了什么、缺了什么或怎么操作。',
+    '     * keyDifference：1 句直说这版和别的版本最明显的 1 处区别、守住了什么或让出了什么。',
+    '3. 全篇严禁出现空词：' + FORBIDDEN_BUZZWORDS.join('、') + '。',
     customRulesText,
     '用户写的大概想法：',
     effectiveRoughGoal || '（用户没单写想法，从他问过的话和回复反推他真正想要什么）',
@@ -291,6 +337,7 @@ export function buildAuditPrompt({
   aiSource = '其他 AI',
   roughGoal = '',
   chosenSide = '',
+  chosenVersion = null,
   productPreview = null,
   fileContext = null,
   settings = {}
@@ -302,18 +349,25 @@ export function buildAuditPrompt({
   const effectiveRoughGoal = String(roughGoal || task?.draftInput || '').trim();
 
   let previewContext = '（未先对比产品样子）';
-  if (productPreview && typeof productPreview === 'object') {
-    const aiV = productPreview.aiVersion || {};
-    const uV = productPreview.userVersion || {};
-    const sideLabel = chosenSide === 'ai'
-      ? '【用户刚刚点选了：照对面 AI 做出来的产品样子】'
-      : chosenSide === 'user'
-        ? '【用户刚刚点选了：按你的需要做出来的产品样子】'
-        : '【用户尚未指定选哪边，以贴合用户需求为准】';
+  const versions = normalizePreviewVersions(productPreview);
+  if (versions.length > 0 || (chosenVersion && typeof chosenVersion === 'object')) {
+    const matchedChosen = (chosenVersion && typeof chosenVersion === 'object' && chosenVersion.headline)
+      ? chosenVersion
+      : versions.find((v) => v.sourceType === chosenSide || v.id === chosenSide) || null;
+    const chosenSummary = matchedChosen
+      ? `【用户刚刚点选了：${matchedChosen.badgeLabel || matchedChosen.sourceType} — ${matchedChosen.headline}】`
+      : chosenSide === 'ai'
+        ? '【用户刚刚点选了：照对面 AI 做出来的产品样子】'
+        : chosenSide === 'user'
+          ? '【用户刚刚点选了：按你的需要做出来的产品样子】'
+          : chosenSide === 'alternative'
+            ? '【用户刚刚点选了：备选/其他方案产品样子】'
+            : '【用户尚未指定选哪一版，以贴合用户需求为准】';
     previewContext = [
-      sideLabel,
-      aiV.whatItLooksLike ? `- 照对面 AI 做的样子（${aiV.headline || ''}）：${aiV.whatItLooksLike}` : '',
-      uV.whatItLooksLike ? `- 按用户需要做的样子（${uV.headline || ''}）：${uV.whatItLooksLike}` : ''
+      chosenSummary,
+      ...versions.map((v) =>
+        `- ${v.badgeLabel}（${v.headline}）：${v.whatItLooksLike}${v.keyDifference ? `（关键区别：${v.keyDifference}）` : ''}`
+      )
     ]
       .filter(Boolean)
       .join('\n');
@@ -324,12 +378,12 @@ export function buildAuditPrompt({
     PATH_AND_NO_NITPICK_RULE,
     PLAIN_SPEECH_RULE,
     '',
-    '背景：用户刚才已经看过了两张产品样子对比并选定了想要的那一边。现在你直接替他拍板，给出唯一首推方向，不给他留多个平级方向纠结，也不让他自己猜要不要改。',
+    '背景：用户刚才已经看过了多种产品样子对比并选定了最想要的那一版。现在你直接替他拍板，给出唯一首推方向，不给他留多个平级方向纠结，也不让他自己猜要不要改。',
     '',
     '必须严格遵守的四条硬规则：',
     '1. 【taskTitle & 一句拍板结论（oneLineConclusion）】',
     '   - taskTitle：6–14 个日常汉字概括这件事。',
-    '   - oneLineConclusion：1 句大白话直接按用户选的那边定调（说清照这个样子怎么往下做，不两头讨好）；verdictLabel 给简短定性标签。',
+    '   - oneLineConclusion：1 句大白话直接按用户选的那一版定调（说清照这个样子怎么往下做，不两头讨好）；verdictLabel 给简短定性标签。',
     '2. 【只给唯一 1 个首推方向（decisionOptions 仅 1 项）】',
     '   - decisionOptions 数组**必须只有 1 项**（id 写 "opt_1"，isRecommended 设为 true，recommendedOptionId 设为 "opt_1"）。',
     '   - 严禁再塞第二个备选让人犯选择困难！',
@@ -344,7 +398,7 @@ export function buildAuditPrompt({
     '用户已确认的需求基准（如有）：',
     formatAnchorBlock(task?.anchor),
     '',
-    '两张产品样子对比与用户刚选中的那一边：',
+    '产品样子对比与用户刚选中的版本：',
     previewContext,
     fileSection,
     `外部 AI 来源：${aiSource || '其他 AI'}`,
@@ -465,11 +519,13 @@ export function buildTaskChatPrompt({ task, message, fileContext = null, setting
     : '';
 
   const preview = task?.latestPreview?.result;
-  const previewSection = preview
+  const previewVersions = normalizePreviewVersions(preview);
+  const previewSection = previewVersions.length > 0
     ? [
-        '第 1 步两张产品样子对比：',
-        `- 照对面 AI 做的样子（${preview.aiVersion?.headline || ''}）：${preview.aiVersion?.whatItLooksLike || ''}`,
-        `- 按用户需要做的样子（${preview.userVersion?.headline || ''}）：${preview.userVersion?.whatItLooksLike || ''}`
+        '第 1 步各版本产品样子对比：',
+        ...previewVersions.map(
+          (v) => `- ${v.badgeLabel}（${v.headline || ''}）：${v.whatItLooksLike || ''}`
+        )
       ].join('\n')
     : '';
 
@@ -478,11 +534,18 @@ export function buildTaskChatPrompt({ task, message, fileContext = null, setting
   const firstRec = Array.isArray(latestAudit?.result?.decisionOptions)
     ? latestAudit.result.decisionOptions[0]
     : null;
-  const chosenLabel = latestAudit?.chosenSide === 'ai'
-    ? '用户选了：照对面 AI 做出来的样子'
-    : latestAudit?.chosenSide === 'user'
-      ? '用户选了：按你的需要做出来的样子'
-      : '';
+  const chosenVer = latestAudit?.chosenVersion && typeof latestAudit.chosenVersion === 'object'
+    ? latestAudit.chosenVersion
+    : null;
+  const chosenLabel = chosenVer?.headline
+    ? `用户选了：${chosenVer.badgeLabel || chosenVer.sourceType || '该版本'} — ${chosenVer.headline}`
+    : latestAudit?.chosenSide === 'ai'
+      ? '用户选了：照对面 AI 做出来的样子'
+      : latestAudit?.chosenSide === 'user'
+        ? '用户选了：按你的需要做出来的样子'
+        : latestAudit?.chosenSide === 'alternative'
+          ? '用户选了：其他备选方案做出来的样子'
+          : '';
 
   const auditSection = latestAudit
     ? [
@@ -516,7 +579,7 @@ export function buildTaskChatPrompt({ task, message, fileContext = null, setting
     '',
     '对话原则：',
     '1. 说日常大白话，像真人搭档一样直接回答用户问的细节，不要堆砌假大空格式或套话。',
-    '2. 紧盯用户要做的东西，直接结合上面「两张产品样子」「唯一首推」和「对面 AI 原回复」回答；如果用户问某处细节放哪、为什么这么定，给出具体明确的答案。',
+    '2. 紧盯用户要做的东西，直接结合上面「各版本产品样子」「唯一首推」和「对面 AI 原回复」回答；如果用户问某处细节放哪、为什么这么定，给出具体明确的答案。',
     '3. 上下文里已经附上当前任务的需求、产品样子、首推、对面 AI 的回复和已自动读取的本地文件，直接拿这些真实材料判断，不纠结“贴正文”或枝节措辞。',
     '4. 严禁出现以下空词：' + FORBIDDEN_BUZZWORDS.join('、') + '。',
     customRulesText,
