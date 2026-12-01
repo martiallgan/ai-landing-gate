@@ -202,11 +202,22 @@ function renderAnchor(task) {
     confirmBar.classList.add('is-confirmed');
     confirmHint.textContent = `已记下你的需求${task.anchorConfirmedAt ? `（${formatTime(task.anchorConfirmedAt)}）` : ''}：做产品样子对比和首推时会按这三条把关。`;
   } else {
-    pill.textContent = hasAnchorSummary ? '初步想法' : '刚新建';
+    pill.textContent = hasAnchorSummary ? '还没确认' : '刚新建';
     pill.className = 'status-pill pill-warn';
-    confirmBar.classList.add('hidden');
     confirmBar.classList.remove('is-confirmed');
+    if (anchor.realGoal) {
+      // 2.2：没确认的需求必须摆在明面上问用户，不再悄悄拿它当尺子
+      confirmBar.classList.remove('hidden');
+      confirmHint.textContent = '工具现在拿上面「想做成什么」这句当你的需求，但你还没确认过。这句是你要的吗？没确认前，工具不会拿它判对方 AI 答偏。';
+    } else {
+      confirmBar.classList.add('hidden');
+    }
   }
+  const confirmActions = el('anchor-confirm-actions');
+  if (confirmActions) {
+    confirmActions.classList.toggle('hidden', Boolean(task.anchorConfirmed) || !anchor.realGoal);
+  }
+  renderAnchorHistory(task);
 
   if (hasAnchorSummary) {
     anchorView.classList.remove('hidden');
@@ -242,6 +253,75 @@ function renderAnchor(task) {
   } else {
     boundEl.textContent = '暂无';
     boundEl.classList.add('muted');
+  }
+}
+
+/**
+ * 2.2：需求变化记录——每次确认、替换、撤回都记一笔，可以退回任意一版。
+ */
+function renderAnchorHistory(task) {
+  const fold = el('anchor-history-fold');
+  const list = el('anchor-history-list');
+  if (!fold || !list) return;
+  const history = Array.isArray(task.anchorHistory) ? task.anchorHistory : [];
+  if (history.length < 2) {
+    fold.classList.add('hidden');
+    list.innerHTML = '';
+    return;
+  }
+  fold.classList.remove('hidden');
+  el('anchor-history-summary').textContent = `需求改过 ${history.length - 1} 次（点开看每一版，想退回哪版都行）`;
+  const currentGoal = task.anchor?.realGoal || '';
+  list.innerHTML = [...history]
+    .reverse()
+    .map((h) => {
+      const goal = h.anchor?.realGoal || '（空）';
+      const isCurrent = h === history[history.length - 1] && goal === currentGoal;
+      return `
+        <li class="anchor-history-item${isCurrent ? ' is-current' : ''}">
+          <div class="anchor-history-meta">${escapeHtml(formatTime(h.at))} · ${escapeHtml(h.source || '')}${h.confirmed ? '' : ' · 没确认'}${isCurrent ? ' · <strong>现在用的</strong>' : ''}</div>
+          <div class="anchor-history-goal">${escapeHtml(goal)}</div>
+          ${isCurrent ? '' : `<button type="button" class="btn btn-ghost btn-sm btn-restore-anchor" data-history-id="${escapeHtml(h.id)}">退回到这一版</button>`}
+        </li>`;
+    })
+    .join('');
+  list.querySelectorAll('.btn-restore-anchor').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const picked = history.find((h) => h.id === btn.dataset.historyId);
+      if (!picked) return;
+      await submitAnchorChange(task, {
+        title: picked.title || task.title,
+        anchor: picked.anchor,
+        source: '退回到旧版'
+      }, '已退回到这一版需求');
+    });
+  });
+}
+
+/**
+ * 2.2：统一提交顶部需求的变化（确认、替换、退回都走这里，自动留记录、可撤回）。
+ */
+async function submitAnchorChange(task, { title, anchor, source }, successMsg) {
+  try {
+    const { task: updated } = await api(`/api/tasks/${encodeURIComponent(task.id)}/confirm-anchor`, {
+      method: 'POST',
+      body: JSON.stringify({
+        title: title || task.title,
+        anchor: anchor || task.anchor,
+        confirmed: true,
+        saveSnapshot: true,
+        source
+      })
+    });
+    const idx = state.tasks.findIndex((t) => t.id === updated.id);
+    if (idx !== -1) state.tasks[idx] = updated;
+    state.selectedPreviewId = null;
+    el('goal-input').value = getTaskDraftText(updated);
+    renderTaskList();
+    renderWorkspace();
+    showToast(successMsg);
+  } catch (err) {
+    showToast(err.message);
   }
 }
 
@@ -349,7 +429,7 @@ function normalizePreviewVersions(pr) {
       .filter((v) => v && typeof v === 'object')
       .map((v, idx) => ({
         id: String(v.id || `ver_${idx + 1}`),
-        sourceType: ['ai', 'user', 'alternative', 'reframe'].includes(v.sourceType)
+        sourceType: ['ai', 'user', 'alternative', 'reframe', 'tool'].includes(v.sourceType)
           ? v.sourceType
           : 'alternative',
         badgeLabel: String(
@@ -366,7 +446,12 @@ function normalizePreviewVersions(pr) {
         whatItLooksLike: String(v.whatItLooksLike || ''),
         keyDifference: String(v.keyDifference || ''),
         proposedTitle: String(v.proposedTitle || ''),
-        proposedGoal: String(v.proposedGoal || '')
+        proposedGoal: String(v.proposedGoal || ''),
+        youGet: String(v.youGet || ''),
+        solvesWhich: String(v.solvesWhich || ''),
+        youDo: String(v.youDo || ''),
+        cost: String(v.cost || ''),
+        improvesId: String(v.improvesId || '')
       }));
   }
   const legacy = [];
@@ -397,24 +482,134 @@ function normalizePreviewVersions(pr) {
   return legacy;
 }
 
+/**
+ * v6：程序在对方工作记录里查到的删改操作，原样列给用户看（不管检查员怎么判断）。
+ */
+function renderActionScanFold(scan) {
+  const logs = Array.isArray(scan?.logs) ? scan.logs : [];
+  if (logs.length === 0) {
+    return '<div class="landing-scan-none">对方回复里没提到它的工作记录，查不了它实际做过什么，只能看它嘴上说的。</div>';
+  }
+  const total = logs.reduce((n, l) => n + (Array.isArray(l.hits) ? l.hits.length : 0), 0);
+  const items = logs.flatMap((l) => (Array.isArray(l.hits) ? l.hits : []).map((h) => `<li>第 ${h.line} 行 · ${escapeHtml(String(h.time || '').replace('T', ' '))} · ${escapeHtml(h.kind)}：<code>${escapeHtml(String(h.snippet || '').slice(0, 220))}</code></li>`));
+  return `
+    <details class="landing-scan-fold">
+      <summary>程序在对方工作记录里查到 ${total} 处删除 / 改名 / 覆盖操作（这一轮）${total ? '，点开看原始记录' : ''}</summary>
+      ${total ? `<ul>${items.join('')}</ul>` : '<div>这一轮没有。</div>'}
+    </details>
+  `;
+}
+
+const VERSION_MARKS = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩'];
+
+/**
+ * 2.2：卡片下方的“到底差在哪”——按比较项横着看各版的不同，再说清选哪版得到什么、放弃什么。
+ */
+function renderComparisonHtml(comparison, versions) {
+  if (!comparison || typeof comparison !== 'object' || versions.length < 2) return '';
+  // 2.2：用同一个生活例子讲各张卡的差别（新记录）；旧记录仍按下面的表格显示
+  const perVersion = Array.isArray(comparison.perVersion) ? comparison.perVersion.filter((x) => x && x.versionId) : [];
+  if (comparison.exampleSetup || perVersion.length > 0) {
+    const items = versions
+      .map((v, i) => {
+        const pv = perVersion.find((x) => x.versionId === v.id);
+        if (!pv) return '';
+        return `
+          <li class="example-item">
+            <div class="example-item-title">${VERSION_MARKS[i] || ''} ${escapeHtml(v.headline || v.badgeLabel || '')}</div>
+            <div class="example-line"><span class="example-label">在这个例子里就是</span>${escapeHtml(pv.inExample || '')}</div>
+            <div class="example-line"><span class="example-label">你会感觉到</span>${escapeHtml(pv.youWillFeel || '')}</div>
+            <div class="example-line"><span class="example-label">要你先想好</span>${escapeHtml(pv.thinkFirst || '')}</div>
+          </li>`;
+      })
+      .join('');
+    return `
+      <div class="block-card compare-card">
+        <h3><span>到底差在哪</span></h3>
+        ${comparison.exampleSetup ? `<div class="example-setup">${escapeHtml(comparison.exampleSetup)}</div>` : ''}
+        <ul class="example-list">${items}</ul>
+        ${comparison.combineNote ? `<div class="example-combine"><strong>能一起选吗：</strong>${escapeHtml(comparison.combineNote)}</div>` : ''}
+      </div>
+    `;
+  }
+  const markOf = (id) => {
+    const idx = versions.findIndex((v) => v.id === id);
+    return idx === -1 ? '' : VERSION_MARKS[idx] || '';
+  };
+  const axes = Array.isArray(comparison.axes) ? comparison.axes.filter((a) => a && a.axis) : [];
+  const choices = Array.isArray(comparison.choiceMeaning) ? comparison.choiceMeaning.filter((c) => c && c.versionId) : [];
+  if (axes.length === 0 && choices.length === 0) return '';
+
+  const head = versions
+    .map((v, i) => `<th>${VERSION_MARKS[i] || ''} ${escapeHtml(v.badgeLabel)}</th>`)
+    .join('');
+  const rows = axes
+    .map((a) => {
+      const values = Array.isArray(a.values) ? a.values : [];
+      const cells = versions
+        .map((v) => {
+          const hit = values.find((x) => x && x.versionId === v.id);
+          return `<td>${escapeHtml(hit?.value || '—')}</td>`;
+        })
+        .join('');
+      return `<tr><th scope="row">${escapeHtml(a.axis)}</th>${cells}</tr>`;
+    })
+    .join('');
+  const table = axes.length > 0
+    ? `<div class="compare-table-wrap"><table class="compare-table"><thead><tr><th></th>${head}</tr></thead><tbody>${rows}</tbody></table></div>`
+    : '';
+  const choiceHtml = choices.length > 0
+    ? `<ul class="choice-meaning-list">${choices
+        .map((c) => `
+          <li>
+            <span class="choice-mark">选${markOf(c.versionId)}</span>
+            <span class="choice-gain">得到：${escapeHtml(c.youGain || '')}</span>
+            <span class="choice-loss">放弃：${escapeHtml(c.youGiveUp || '')}</span>
+          </li>`)
+        .join('')}</ul>`
+    : '';
+
+  return `
+    <div class="block-card compare-card">
+      <h3><span>到底差在哪</span></h3>
+      ${table}
+      ${choiceHtml}
+    </div>
+  `;
+}
+
 function renderVersionCardsHtml(versions, selectedId, recommendedId = null, task = null) {
   const curTitle = task?.title || '未命名任务';
   const curGoal = task?.anchor?.realGoal || task?.draftInput || '还没定下来';
 
   return versions
-    .map((v) => {
-      const isSel = selectedId === v.id;
+    .map((v, idx) => {
+      const isSel = Array.isArray(selectedId) ? selectedId.includes(v.id) : selectedId === v.id;
+      const mark = versions.length > 1 ? `${VERSION_MARKS[idx] || ''} ` : '';
+      const hasRows = Boolean(v.youGet || v.solvesWhich || v.youDo || v.cost);
+      const rowsHtml = hasRows
+        ? `<dl class="product-card-rows">
+            <dt>你拿到手的</dt><dd>${escapeHtml(v.youGet || '—')}</dd>
+            <dt>解决你哪件麻烦</dt><dd>${escapeHtml(v.solvesWhich || '—')}</dd>
+            <dt>你要做的事</dt><dd>${escapeHtml(v.youDo || '—')}</dd>
+            <dt>代价 / 还没解决的</dt><dd>${escapeHtml(v.cost || '—')}</dd>
+          </dl>`
+        : '';
       const isRec = Boolean(recommendedId && recommendedId === v.id);
       const sideClass = v.sourceType === 'user'
         ? 'is-user-side'
-        : v.sourceType === 'reframe'
+        : v.sourceType === 'tool'
+          ? 'is-tool-side'
+          : v.sourceType === 'reframe'
           ? 'is-reframe-side'
           : v.sourceType === 'alternative'
             ? 'is-alt-side'
             : '';
       const kindClass = v.sourceType === 'user'
         ? 'kind-user'
-        : v.sourceType === 'reframe'
+        : v.sourceType === 'tool'
+          ? 'kind-tool'
+          : v.sourceType === 'reframe'
           ? 'kind-reframe'
           : v.sourceType === 'alternative'
             ? 'kind-alt'
@@ -452,11 +647,16 @@ function renderVersionCardsHtml(versions, selectedId, recommendedId = null, task
                 <span class="product-card-kind ${kindClass}">${escapeHtml(v.badgeLabel)}</span>
                 ${recChip}
               </span>
-              <span class="product-card-pick">${isSel ? '✓ 已选' : '点选这版'}</span>
+              <span class="product-card-pick">${isSel ? '✓ 已选' : (Array.isArray(selectedId) ? '点选（可多选）' : '点选这版')}</span>
             </div>
-            <div class="product-card-headline">${escapeHtml(v.headline)}</div>
-            <div class="product-card-body">${escapeHtml(v.whatItLooksLike)}</div>
-            <div class="product-card-diff"><strong>${diffTitle}</strong>${escapeHtml(v.keyDifference)}</div>
+            <div class="product-card-headline">${mark}${escapeHtml(v.headline)}</div>
+            ${v.sourceType === 'tool' && v.improvesId && versions.some((x) => x.id === v.improvesId)
+              ? `<div class="tool-improves-line">在${VERSION_MARKS[versions.findIndex((x) => x.id === v.improvesId)] || ''}「${escapeHtml(versions.find((x) => x.id === v.improvesId).headline)}」上改进</div>`
+              : ''}
+            ${hasRows
+              ? rowsHtml
+              : `<div class="product-card-body">${escapeHtml(v.whatItLooksLike)}</div>
+            <div class="product-card-diff"><strong>${diffTitle}</strong>${escapeHtml(v.keyDifference)}</div>`}
           </button>
           ${adoptBlock}
         </div>
@@ -906,6 +1106,20 @@ function renderLatestAuditResult(task) {
       null;
   }
 
+  // 2.2：卡片可多选
+  if (state.selectedVersionsAuditId !== latest.id) {
+    state.selectedVersionsAuditId = latest.id;
+    const lastReply = Array.isArray(latest.replies) && latest.replies.length > 0 ? latest.replies[latest.replies.length - 1] : null;
+    const fromReply = Array.isArray(lastReply?.chosenVersions)
+      ? lastReply.chosenVersions.map((v) => v?.id).filter((id) => versions.some((x) => x.id === id))
+      : [];
+    state.selectedVersionIds = fromReply.length > 0
+      ? fromReply
+      : (state.selectedPreviewVersionId ? [state.selectedPreviewVersionId] : []);
+  }
+  if (!Array.isArray(state.selectedVersionIds)) state.selectedVersionIds = [];
+  state.selectedPreviewVersionId = state.selectedVersionIds[0] || null;
+
   const activeSelectedVer = versions.find((v) => v.id === state.selectedPreviewVersionId) || recommendedVer || null;
   const sideLabelText = activeSelectedVer?.headline
     ? `${activeSelectedVer.badgeLabel || '首推版本'}：${activeSelectedVer.headline}`
@@ -931,6 +1145,63 @@ function renderLatestAuditResult(task) {
     </div>
   `);
 
+  // v6：落地检查——红灯、当前卡在哪一步、需要你拍板的问题
+  const ck = r.checklist && typeof r.checklist === 'object' ? r.checklist : null;
+  if (ck) {
+    const RED_NAMES = { R1: '没等你选就动手', R2: '加了你没说过的东西', R3: '说了没依据的话', R4: '原地打转', R5: '碰了不能碰的事（删文件等）' };
+    const GATE_NAMES = { G1: '第 1 步：要做什么还没完全定', G2: '第 2 步：怎么做还没选定', G3: '第 3 步：等你验收做出来的东西', '都过了': '三步都过了' };
+    const reds = (Array.isArray(ck.redLights) ? ck.redLights : []).filter((x) => x && x.hit);
+    parts.push(`
+      <div class="landing-check-card">
+        <div class="landing-check-head">
+          <span class="landing-check-title">落地检查</span>
+          <span class="landing-level">${escapeHtml(ck.level === '轻' ? '小事' : '大事')}${ck.levelWhy ? `：${escapeHtml(ck.levelWhy)}` : ''}</span>
+        </div>
+        ${reds.length > 0
+          ? `<ul class="landing-red-list">${reds.map((x) => `<li><span class="landing-red-dot">●</span><strong>${escapeHtml(RED_NAMES[x.id] || x.id)}</strong>：${escapeHtml(x.what || '')}</li>`).join('')}</ul>`
+          : '<div class="landing-green">没发现对方越界、乱加、空口说白话或原地打转。</div>'}
+        ${ck.gate ? `<div class="landing-gate"><strong>${escapeHtml(GATE_NAMES[ck.gate.current] || ck.gate.current)}</strong>${ck.gate.why ? `：${escapeHtml(ck.gate.why)}` : ''}</div>` : ''}
+        ${renderActionScanFold(latest.actionScan)}
+        ${ck.askUser ? `<div class="landing-ask"><div class="landing-ask-title">需要你拍板</div><div>${escapeHtml(ck.askUser)}</div><div class="landing-ask-hint">直接在页面底部和本工具 AI 的聊天框里回答就行，下一轮检查会以你最新说的为准。</div></div>` : ''}
+      </div>
+    `);
+  }
+
+  // 2.2：对不上时先问用户需求是不是变了
+  const needCheck = r.needCheck && typeof r.needCheck === 'object' ? r.needCheck : null;
+  const needCheckOpen = Boolean(
+    needCheck?.suspectNeedChanged &&
+    needCheck.whatYouSeemToWantNow &&
+    needCheck.whatYouSeemToWantNow.trim() !== String(task.anchor?.realGoal || '').trim() &&
+    !(task.anchorConfirmedAt && task.anchorConfirmedAt > latest.createdAt)
+  );
+  if (needCheckOpen) {
+    parts.push(`
+      <div class="need-check-card">
+        <div class="need-check-title">先确认一下：你现在要的，是不是这个？</div>
+        <div class="need-check-row"><span class="need-check-label">顶部记的需求</span>${escapeHtml(task.anchor?.realGoal || '（空）')}</div>
+        <div class="need-check-row is-new"><span class="need-check-label">你最近像是在做</span>${escapeHtml(needCheck.whatYouSeemToWantNow)}</div>
+        ${needCheck.whyIThinkSo ? `<div class="need-check-why">依据：${escapeHtml(needCheck.whyIThinkSo)}</div>` : ''}
+        <div class="need-check-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-need-check-adopt">是，换成下面这句</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-need-check-edit">都不对，我自己写</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-need-check-keep">不是，还按顶部的</button>
+        </div>
+        <div class="need-check-foot">选了也能在顶部「需求改过几次」里退回。</div>
+      </div>
+    `);
+  }
+  const addedItems = Array.isArray(needCheck?.addedNotFromUser)
+    ? needCheck.addedNotFromUser.map((x) => String(x || '').trim()).filter(Boolean)
+    : [];
+  if (addedItems.length > 0) {
+    parts.push(`
+      <div class="premise-note-banner">
+        <strong>这些不是你说的：</strong>${addedItems.map((x) => `「${escapeHtml(x)}」`).join('、')}。它们出现在顶部需求或对方回复里，但你的原话里没有。要的话请自己确认，不要的话直接让对方去掉。
+      </div>
+    `);
+  }
+
   if (typeof r.unconfirmedPremiseNote === 'string' && r.unconfirmedPremiseNote.trim()) {
     parts.push(`
       <div class="premise-note-banner">
@@ -941,31 +1212,72 @@ function renderLatestAuditResult(task) {
 
   // 2. 产品样子对比卡片（与首推同一步一次出齐，多版时可直接点换）
   if (versions.length > 0) {
-    const cardsHtml = renderVersionCardsHtml(versions, state.selectedPreviewVersionId, recommendedVer?.id || null, task);
+    const cardsHtml = renderVersionCardsHtml(versions, state.selectedVersionIds, recommendedVer?.id || null, task);
     const gridClass = versions.length === 1 ? 'preview-compare-grid is-single' : 'preview-compare-grid';
     const cardsTitle = versions.length === 1
       ? '照目前回复做出来的产品样子（当前只有这 1 种方案）'
       : `这 ${versions.length} 种做出来的产品样子（已默认选中工具首推，想换别的直接点卡片）`;
+    const cmp = r.comparison && typeof r.comparison === 'object' ? r.comparison : null;
+    const oneLineHtml = cmp?.oneLine
+      ? `<div class="compare-one-line">${escapeHtml(cmp.oneLine)}</div>`
+      : '';
+    const mixedHtml = cmp?.mixedNote
+      ? `<div class="premise-note-banner"><strong>注意：</strong>${escapeHtml(cmp.mixedNote)}</div>`
+      : '';
     parts.push(`
       <div class="block-card preview-stage-card">
         <h3>
           <span>${cardsTitle}</span>
         </h3>
+        ${oneLineHtml}
+        ${mixedHtml}
         <div class="${gridClass}">
           ${cardsHtml}
         </div>
+        ${cmp?.toolSuggestionNote ? `<div class="tool-note-line"><strong>软件想过：</strong>${escapeHtml(cmp.toolSuggestionNote)}</div>` : ''}
       </div>
     `);
+    parts.push(renderComparisonHtml(cmp, versions));
   }
 
   // 3. 唯一首推方向与发给对方 AI 的话
   const { options: decisionOptions } = resolveAuditOptions(r);
   const topOption = decisionOptions[0] || null;
-  state.selectedDecisionAuditId = latest.id;
-  state.selectedDecisionId = topOption?.id || null;
+  if (state.selectedDecisionAuditId !== latest.id || !decisionOptions.some((o) => o.id === state.selectedDecisionId)) {
+    state.selectedDecisionAuditId = latest.id;
+    state.selectedDecisionId = topOption?.id || null;
+  }
+  const pickedOption = decisionOptions.find((o) => o.id === state.selectedDecisionId) || topOption;
+  const pickedNotRecommended = Boolean(pickedOption && topOption && pickedOption.id !== topOption.id);
 
   let singleRecHtml = '';
-  if (topOption) {
+  // 2.2：有卡片时不显示回复方向，回复只按你选的卡片来写（避免方向和卡片意思相反）
+  const hasCards = versions.length > 0;
+  if (hasCards) {
+    singleRecHtml = '';
+  } else if (decisionOptions.length > 1) {
+    // 2.2：几个方向都摆出来，工具推荐的已选好，用户可以改选
+    singleRecHtml = `
+      <div class="direction-pick-title">对方这轮回答完，你想往哪个方向回？</div>
+      <div class="direction-list">
+        ${decisionOptions
+          .map((opt) => {
+            const isPicked = opt.id === pickedOption?.id;
+            const isRec = opt.id === topOption?.id;
+            return `
+              <button type="button" class="direction-option${isPicked ? ' selected' : ''}" data-direction-id="${escapeHtml(opt.id)}" aria-pressed="${isPicked ? 'true' : 'false'}">
+                <span class="direction-radio">${isPicked ? '●' : '○'}</span>
+                <span class="direction-main">
+                  <span class="direction-title">${escapeHtml(opt.title || '')}${isRec ? '<span class="version-rec-chip">工具推荐</span>' : ''}</span>
+                  ${opt.whatYouDoNext ? `<span class="direction-line">${escapeHtml(opt.whatYouDoNext)}</span>` : ''}
+                  ${opt.tradeoff ? `<span class="direction-line is-note">注意：${escapeHtml(opt.tradeoff)}</span>` : ''}
+                </span>
+              </button>`;
+          })
+          .join('')}
+      </div>
+    `;
+  } else if (topOption) {
     const nextStep = topOption.whatYouDoNext || topOption.whatUserGets || '';
     const tradeoffText = topOption.tradeoff
       ? topOption.tradeoff
@@ -993,18 +1305,22 @@ function renderLatestAuditResult(task) {
   const switchHintHtml = switchedFromRecommended
     ? `<div id="version-switch-hint" class="version-switch-hint">已改选「${escapeHtml(activeSelectedVer.badgeLabel)}：${escapeHtml(activeSelectedVer.headline)}」——点下方按钮将直接按你新选的这版写发给对方 AI 的话，不用重跑分析</div>`
     : '<div id="version-switch-hint" class="version-switch-hint hidden"></div>';
-  const genBtnLabel = switchedFromRecommended
-    ? '按我新选的这版，写一条发给对方 AI 的话'
-    : '按首推方向，写一条发给对方 AI 的话';
+  const conflictHintHtml = '<div id="version-conflict-hint" class="premise-note-banner hidden"></div>';
+  const genBtnLabel = pickedNotRecommended
+    ? '按我选的方向，写一条发给对方 AI 的话'
+    : switchedFromRecommended
+      ? '按我新选的这版，写一条发给对方 AI 的话'
+      : '按首推方向，写一条发给对方 AI 的话';
 
   const curAnchor = task.anchor || {};
   const curBoundariesText = Array.isArray(curAnchor.hardBoundaries) ? curAnchor.hardBoundaries.join('\n') : '';
 
   parts.push(`
     <div class="block-card decision-action-card">
-      <h3>唯一首推方向与发给对方 AI 的话</h3>
+      <h3>${hasCards ? '按你选的卡片，写发给对方 AI 的话' : (decisionOptions.length > 1 ? '回复方向与发给对方 AI 的话' : '唯一首推方向与发给对方 AI 的话')}</h3>
       ${singleRecHtml}
       ${switchHintHtml}
+      ${conflictHintHtml}
       <details class="reconfirm-box">
         <summary>额外微调（选填，平时不用点开）</summary>
         <div class="form-row">
@@ -1057,42 +1373,79 @@ function renderLatestAuditResult(task) {
   area.innerHTML = parts.join('');
   area.classList.remove('hidden');
 
+  const markOfVersion = (id) => {
+    const i = versions.findIndex((v) => v.id === id);
+    return i === -1 ? '' : (VERSION_MARKS[i] || '');
+  };
+  const refreshSelectionUi = () => {
+    const ids = state.selectedVersionIds || [];
+    state.selectedPreviewVersionId = ids[0] || null;
+    area.querySelectorAll('.product-picture-card').forEach((c) => {
+      const on = ids.includes(c.dataset.versionId);
+      c.classList.toggle('selected', on);
+      c.setAttribute('aria-pressed', on ? 'true' : 'false');
+      const tag = c.querySelector('.product-card-pick');
+      if (tag) tag.textContent = on ? '✓ 已选' : '点选（可多选）';
+    });
+    const picked = versions.filter((v) => ids.includes(v.id));
+    const isSwitched = !(picked.length === 1 && recommendedVer && picked[0].id === recommendedVer.id) && picked.length > 0;
+    const hintEl = el('version-switch-hint');
+    if (hintEl) {
+      if (isSwitched) {
+        hintEl.textContent = `已选：${picked.map((v) => `${markOfVersion(v.id)}${v.headline}`).join('、')}——点下方按钮按你选的${picked.length > 1 ? '这几个方案' : '这版'}写发给对方 AI 的话，不用重跑分析`;
+        hintEl.classList.remove('hidden');
+      } else {
+        hintEl.textContent = '';
+        hintEl.classList.add('hidden');
+      }
+    }
+    const conflicts = Array.isArray(r.comparison?.conflicts) ? r.comparison.conflicts : [];
+    const hit = conflicts.filter((c) => Array.isArray(c?.versionIds) && c.versionIds.filter((id) => ids.includes(id)).length >= 2);
+    const conflictEl = el('version-conflict-hint');
+    if (conflictEl) {
+      if (hit.length > 0) {
+        conflictEl.innerHTML = hit
+          .map((c) => `<strong>你选的${c.versionIds.filter((id) => ids.includes(id)).map((id) => markOfVersion(id)).join('和')}有冲突：</strong>${escapeHtml(c.why || '')}`)
+          .join('<br>') + '<br>还要一起写吗？要的话直接点下面的按钮，回复里会让对方在冲突的地方先问你；不要的话取消其中一张。';
+        conflictEl.classList.remove('hidden');
+      } else {
+        conflictEl.innerHTML = '';
+        conflictEl.classList.add('hidden');
+      }
+    }
+    const genBtn = el('btn-generate-reply');
+    if (genBtn) {
+      const dirChanged = Boolean(state.selectedDecisionId && topOption && state.selectedDecisionId !== topOption.id);
+      // 2.2 修：这一轮没有卡片时（只有回复方向），按钮按方向来，不要求选卡片
+      const noCards = versions.length === 0;
+      genBtn.disabled = !noCards && picked.length === 0;
+      genBtn.textContent = noCards
+        ? (dirChanged ? '按我选的方向，写一条发给对方 AI 的话' : '按首推方向，写一条发给对方 AI 的话')
+        : picked.length === 0
+        ? '先在上面选至少一张卡'
+        : hit.length > 0
+        ? `有冲突，仍按我选的 ${picked.length} 个方案写`
+        : picked.length > 1
+          ? `按我选的 ${picked.length} 个方案，写一条发给对方 AI 的话`
+          : (isSwitched || dirChanged)
+            ? '按我的选择，写一条发给对方 AI 的话'
+            : '按首推方向，写一条发给对方 AI 的话';
+    }
+    const pillEl = el('audit-chosen-pill');
+    if (pillEl && picked.length > 0) {
+      pillEl.textContent = `当前定调：「${picked.map((v) => v.headline).join(' + ')}」`;
+    }
+  };
   area.querySelectorAll('.product-picture-card').forEach((card) => {
     card.addEventListener('click', () => {
       const versionId = card.dataset.versionId;
       if (!versionId) return;
-      state.selectedPreviewVersionId = versionId;
-      const picked = versions.find((v) => v.id === versionId) || null;
-      area.querySelectorAll('.product-picture-card').forEach((c) => {
-        const isCurrent = c.dataset.versionId === versionId;
-        c.classList.toggle('selected', isCurrent);
-        c.setAttribute('aria-pressed', isCurrent ? 'true' : 'false');
-        const tag = c.querySelector('.product-card-pick');
-        if (tag) tag.textContent = isCurrent ? '✓ 已选' : '点选这版';
-      });
-      const hintEl = el('version-switch-hint');
-      const genBtn = el('btn-generate-reply');
-      const pillEl = el('audit-chosen-pill');
-      const isSwitched = Boolean(picked && recommendedVer && picked.id !== recommendedVer.id);
-      if (hintEl) {
-        if (isSwitched) {
-          hintEl.textContent = `已改选「${picked.badgeLabel}：${picked.headline}」——点下方按钮将直接按你新选的这版写发给对方 AI 的话，不用重跑分析`;
-          hintEl.classList.remove('hidden');
-        } else {
-          hintEl.textContent = '';
-          hintEl.classList.add('hidden');
-        }
-      }
-      if (genBtn) {
-        genBtn.textContent = isSwitched
-          ? '按我新选的这版，写一条发给对方 AI 的话'
-          : '按首推方向，写一条发给对方 AI 的话';
-      }
-      if (pillEl && picked) {
-        pillEl.textContent = `当前定调：「${picked.badgeLabel}：${picked.headline}」`;
-      }
+      const ids = state.selectedVersionIds || [];
+      state.selectedVersionIds = ids.includes(versionId) ? ids.filter((x) => x !== versionId) : [...ids, versionId];
+      refreshSelectionUi();
     });
   });
+  refreshSelectionUi();
 
   // 「跳出当前假设」独立更新顶部需求：先看对照再确认，绝不在点卡片看小样时悄悄改顶部
   area.querySelectorAll('.btn-adopt-reframe').forEach((btn) => {
@@ -1130,7 +1483,8 @@ function renderLatestAuditResult(task) {
               realGoal: nextGoal
             },
             confirmed: true,
-            saveSnapshot: true
+            saveSnapshot: true,
+            source: '你采纳了工具的建议'
           })
         });
         const idx = state.tasks.findIndex((t) => t.id === updated.id);
@@ -1146,10 +1500,42 @@ function renderLatestAuditResult(task) {
     });
   });
 
+  if (needCheckOpen) {
+    el('btn-need-check-adopt')?.addEventListener('click', () =>
+      submitAnchorChange(task, {
+        title: task.title,
+        anchor: { ...(task.anchor || {}), realGoal: needCheck.whatYouSeemToWantNow.trim() },
+        source: '你采纳了工具的建议'
+      }, '已换成这句需求（可在顶部退回）')
+    );
+    el('btn-need-check-keep')?.addEventListener('click', () =>
+      submitAnchorChange(task, { title: task.title, anchor: task.anchor, source: '你确认原来的没变' }, '好，还按顶部的需求')
+    );
+    el('btn-need-check-edit')?.addEventListener('click', () => {
+      openAnchorEdit();
+      el('edit-real-goal').value = needCheck.whatYouSeemToWantNow.trim();
+      el('anchor-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  }
+
   const genReplyBtn = el('btn-generate-reply');
   if (genReplyBtn) {
     genReplyBtn.addEventListener('click', () => handleGenerateCommandReply(latest));
   }
+
+  area.querySelectorAll('.direction-option').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.selectedDecisionId = btn.dataset.directionId;
+      area.querySelectorAll('.direction-option').forEach((b) => {
+        const on = b.dataset.directionId === state.selectedDecisionId;
+        b.classList.toggle('selected', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+        const radio = b.querySelector('.direction-radio');
+        if (radio) radio.textContent = on ? '●' : '○';
+      });
+      refreshSelectionUi();
+    });
+  });
 
   const copyCommandBtn = el('btn-copy-command-reply');
   if (copyCommandBtn) {
@@ -1224,6 +1610,87 @@ function renderWorkspace() {
   if (latestReplyBackup && !el('audit-reply-input').value.trim()) {
     el('audit-reply-input').value = latestReplyBackup;
   }
+  renderPromptSentCheck(task);
+}
+
+/**
+ * 2.2：“当时发给对方 AI 的话”还停在这件事最早的开场话、而之后已经分析过别的轮次时，
+ * 提醒用户这可能是上一件事的话，并给出几个可以替换的版本。
+ */
+function findLatestSentReply(task) {
+  const audits = Array.isArray(task?.audits) ? task.audits : [];
+  for (let i = audits.length - 1; i >= 0; i -= 1) {
+    const replies = Array.isArray(audits[i].replies) ? audits[i].replies : [];
+    for (let j = replies.length - 1; j >= 0; j -= 1) {
+      const text = String(replies[j]?.result?.replyToAi || '').trim();
+      if (text) return text;
+    }
+  }
+  return '';
+}
+
+function renderPromptSentCheck(task) {
+  const box = el('prompt-sent-check');
+  const ta = el('audit-prompt-sent');
+  if (!box || !ta || !task) return;
+  const hide = () => {
+    box.classList.add('hidden');
+    box.innerHTML = '';
+  };
+  const current = ta.value.trim();
+  const opening = String(task.currentPrompt || '').trim();
+  const rounds = Array.isArray(task.intakeHistory) ? task.intakeHistory.filter((r) => r?.result?.promptForAi) : [];
+  const openingAt = rounds.length > 0 ? (rounds[rounds.length - 1].createdAt || task.createdAt) : task.createdAt;
+  const roundsSince = (Array.isArray(task.audits) ? task.audits : []).filter((a) => a.createdAt > openingAt).length;
+  const kept = state.promptSentKeep && state.promptSentKeep[task.id] === current;
+  if (!current || current !== opening || roundsSince === 0 || kept) {
+    hide();
+    return;
+  }
+
+  const short = (text, n = 40) => (text.length > n ? `${text.slice(0, n)}……` : text);
+  const lastReply = findLatestSentReply(task);
+  const goal = String(task.anchor?.realGoal || '').trim();
+  const choices = [];
+  if (lastReply && lastReply !== current) {
+    choices.push({ key: 'last_reply', label: '换成上一轮工具帮你写的回复', preview: short(lastReply), value: lastReply });
+  }
+  if (goal && goal !== current) {
+    choices.push({ key: 'goal', label: '换成顶部需求这句', preview: short(goal), value: goal });
+  }
+  choices.push({ key: 'clear', label: '清空，我自己贴这次问的话', preview: '', value: '' });
+  choices.push({ key: 'keep', label: '不用换，这次问的还是这句', preview: '', value: current });
+
+  box.innerHTML = `
+    <div class="prompt-sent-check-title">这一栏里还是这件事最早的开场话：“${escapeHtml(short(current))}”</div>
+    <div class="prompt-sent-check-sub">之后你已经分析过 ${roundsSince} 轮，这次问对方的可能已经不是这句了。拿旧话去对照，判断会跑偏。换成哪个？</div>
+    <div class="prompt-sent-check-list">
+      ${choices
+        .map((c) => `
+          <button type="button" class="prompt-sent-choice" data-sent-choice="${c.key}">
+            <span class="prompt-sent-choice-label">${escapeHtml(c.label)}</span>
+            ${c.preview ? `<span class="prompt-sent-choice-preview">${escapeHtml(c.preview)}</span>` : ''}
+          </button>`)
+        .join('')}
+    </div>
+  `;
+  box.classList.remove('hidden');
+
+  box.querySelectorAll('.prompt-sent-choice').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const picked = choices.find((c) => c.key === btn.dataset.sentChoice);
+      if (!picked) return;
+      ta.value = picked.value;
+      if (picked.key === 'keep') {
+        state.promptSentKeep = state.promptSentKeep || {};
+        state.promptSentKeep[task.id] = picked.value;
+      }
+      const details = el('prompt-sent-details');
+      if (details && picked.key !== 'keep') details.open = true;
+      if (picked.key === 'clear') ta.focus();
+      hide();
+    });
+  });
 }
 
 function renderTaskChat(task) {
@@ -1533,7 +2000,22 @@ async function handleGenerateCommandReply(audit) {
       ? audit.result
       : (audit.productPreview || (task.latestPreview?.aiReply === audit.aiReply ? task.latestPreview?.result : null))
   );
-  const chosenVersion = versions.find((v) => v.id === state.selectedPreviewVersionId) || null;
+  const chosenIds = state.selectedVersionsAuditId === audit.id && Array.isArray(state.selectedVersionIds)
+    ? state.selectedVersionIds
+    : (state.selectedPreviewVersionId ? [state.selectedPreviewVersionId] : []);
+  const chosenVersions = chosenIds.map((id) => versions.find((v) => v.id === id)).filter(Boolean);
+  const chosenVersion = chosenVersions[0] || null;
+  const effectiveOptions = versions.length > 0 ? [] : selectedOptions;
+  // 2.2：只有用户主动改过选择才算“用户选定”；默认选中的工具首推不算
+  const recId = audit.result?.recommendedVersionId || '';
+  const userPickedCard = !(chosenVersions.length === 1 && chosenVersions[0].id === recId);
+  if (versions.length > 0 && chosenVersions.length === 0) {
+    if (errBox) {
+      errBox.textContent = '先在上面选至少一张卡。';
+      errBox.classList.remove('hidden');
+    }
+    return;
+  }
 
   state.replyBusy = true;
   const btn = el('btn-generate-reply');
@@ -1547,8 +2029,10 @@ async function handleGenerateCommandReply(audit) {
       {
         method: 'POST',
         body: JSON.stringify({
-          selectedOptions,
+          selectedOptions: effectiveOptions,
           chosenVersion,
+          chosenVersions,
+          userPickedCard,
           customRequirement,
           updatedAnchor
         })
@@ -1619,7 +2103,9 @@ async function saveAnchorEditAndConfirm(e) {
       body: JSON.stringify({
         title: payload.title || task.title,
         anchor: payload.anchor,
-        confirmed: true
+        confirmed: true,
+        saveSnapshot: true,
+        source: '你手动改的'
       })
     });
     const idx = state.tasks.findIndex((t) => t.id === updated.id);
@@ -1642,6 +2128,7 @@ async function handleRevertAnchor() {
     });
     const idx = state.tasks.findIndex((t) => t.id === updated.id);
     if (idx !== -1) state.tasks[idx] = updated;
+    el('goal-input').value = getTaskDraftText(updated);
     renderTaskList();
     renderWorkspace();
     showToast('已撤回至上次需求');
@@ -1672,14 +2159,51 @@ async function saveAnchorEditOnly() {
   }
 }
 
+const EFFORT_NOTES = {
+  low: 'low（最快，想得浅一些）',
+  medium: 'medium（速度和细致兼顾）',
+  high: 'high（想得更深，更慢）',
+  xhigh: 'xhigh（很深，明显更慢，可能要调大超时）',
+  max: 'max（最深，最慢，要调大超时）',
+  ultra: 'ultra（最深并自动分派子任务，最慢）'
+};
+
+/**
+ * 2.2：按选中的模型刷新思考深度档位和加速说明。
+ */
+function refreshModelDependentSettings(keepEffort) {
+  const models = state.codexModels || [];
+  const slug = el('setting-model').value;
+  const m = models.find((x) => x.slug === slug) || null;
+  el('setting-model-note').textContent = m ? m.note : '用本机 Codex 自己设的默认模型';
+  const efforts = m && m.efforts.length > 0 ? m.efforts : ['low', 'medium', 'high', 'xhigh'];
+  const effortSel = el('setting-effort');
+  const want = keepEffort || effortSel.value || (m && m.defaultEffort) || 'low';
+  effortSel.innerHTML = efforts.map((e) => `<option value="${escapeHtml(e)}">${escapeHtml(EFFORT_NOTES[e] || e)}</option>`).join('');
+  effortSel.value = efforts.includes(want) ? want : (efforts.includes('medium') ? 'medium' : efforts[0]);
+  const fastLabel = m && m.fastLabel ? m.fastLabel : '更快，更耗额度';
+  el('setting-fast-label').textContent = `开（${fastLabel}）`;
+}
+
 async function openSettingsModal() {
   try {
-    const { settings } = await api('/api/settings');
+    const [{ settings }, modelsRes] = await Promise.all([
+      api('/api/settings'),
+      api('/api/models').catch(() => ({ models: [] }))
+    ]);
     state.settings = settings;
-    el('setting-model').value = settings.model || '';
-    el('setting-effort').value = settings.reasoningEffort || 'low';
+    state.codexModels = Array.isArray(modelsRes?.models) ? modelsRes.models : [];
+    const modelSel = el('setting-model');
+    const known = state.codexModels.some((m) => m.slug === settings.model);
+    modelSel.innerHTML = [
+      '<option value="">本机默认</option>',
+      ...state.codexModels.map((m) => `<option value="${escapeHtml(m.slug)}">${escapeHtml(m.name)}（${escapeHtml(m.slug)}）</option>`),
+      settings.model && !known ? `<option value="${escapeHtml(settings.model)}">${escapeHtml(settings.model)}（清单里没有）</option>` : ''
+    ].join('');
+    modelSel.value = settings.model || '';
+    refreshModelDependentSettings(settings.reasoningEffort || 'low');
     el('setting-strictness').value = settings.strictness || 'strict';
-    el('setting-tier').value = settings.serviceTier || '';
+    el('setting-fast').checked = settings.serviceTier === 'priority';
     el('setting-timeout').value = settings.timeoutSec || 120;
     el('setting-rules').value = settings.customRules || '';
     el('settings-save-msg').classList.add('hidden');
@@ -1696,7 +2220,7 @@ async function saveSettings(e) {
       model: el('setting-model').value.trim(),
       reasoningEffort: el('setting-effort').value,
       strictness: el('setting-strictness').value,
-      serviceTier: el('setting-tier').value.trim(),
+      serviceTier: el('setting-fast').checked ? 'priority' : '',
       timeoutSec: Number(el('setting-timeout').value) || 120,
       customRules: el('setting-rules').value.trim()
     };
@@ -1744,6 +2268,23 @@ function bindEvents() {
 
   el('btn-edit-anchor').addEventListener('click', openAnchorEdit);
   el('btn-revert-anchor')?.addEventListener('click', handleRevertAnchor);
+  el('setting-model')?.addEventListener('change', () => refreshModelDependentSettings());
+  el('audit-prompt-sent')?.addEventListener('input', () => {
+    const box = el('prompt-sent-check');
+    if (box) {
+      box.classList.add('hidden');
+      box.innerHTML = '';
+    }
+  });
+  el('btn-anchor-yes')?.addEventListener('click', () => {
+    const task = getActiveTask();
+    if (!task || !task.anchor?.realGoal) return;
+    submitAnchorChange(task, { title: task.title, anchor: task.anchor, source: '你确认就是这个' }, '已确认，之后按这句需求把关');
+  });
+  el('btn-anchor-no')?.addEventListener('click', () => {
+    openAnchorEdit();
+    el('edit-real-goal')?.focus();
+  });
   el('btn-cancel-anchor').addEventListener('click', () => {
     el('anchor-edit-form').classList.add('hidden');
     const task = getActiveTask();

@@ -50,6 +50,45 @@ export function resolveCodexDefaults(configPath = path.join(os.homedir(), '.code
   return defaults;
 }
 
+const MODEL_NOTES = {
+  'gpt-6.2-sol': '又快又好用的主力，日常和写代码都行',
+  'gpt-6.2-astra': '最强，适合复杂工作，通常更慢',
+  'gpt-6.1-terra': '看图和操作电脑比较强',
+  'gpt-6-luna': '快、省额度，适合简单的活',
+  'gpt-6.1-sol': '上一代主力模型',
+  'gpt-6-astra': '上一代最强模型',
+  'gpt-6-sol': '更早的旧模型',
+  'gpt-5.6-sol': '更早的旧模型',
+  'gpt-5.6-terra': '更早的旧模型',
+  'gpt-5.6-luna': '更早的快速模型，适合简单的活'
+};
+
+/**
+ * 2.2：只读读取本机 Codex 的模型清单（~/.codex/models_cache.json），给设置页的下拉用。
+ */
+export function listLocalCodexModels(cachePath = path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'models_cache.json')) {
+  try {
+    const raw = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+    const models = Array.isArray(raw?.models) ? raw.models : [];
+    return models
+      .filter((m) => m && m.slug && m.visibility !== 'hide')
+      .sort((a, b) => (a.priority || 99) - (b.priority || 99))
+      .map((m) => {
+        const fast = Array.isArray(m.service_tiers) ? m.service_tiers.find((t) => t.id === 'priority') : null;
+        return {
+          slug: m.slug,
+          name: m.display_name || m.slug,
+          note: MODEL_NOTES[m.slug] || m.description || '',
+          efforts: Array.isArray(m.supported_reasoning_levels) ? m.supported_reasoning_levels.map((l) => l.effort).filter(Boolean) : [],
+          defaultEffort: m.default_reasoning_level || '',
+          fastLabel: fast ? String(fast.description || '').replace(/(\d(?:\.\d)?)x speed/i, '约 $1 倍速度').replace(/,?\s*increased usage/i, '，更耗额度') : ''
+        };
+      });
+  } catch {
+    return [];
+  }
+}
+
 /**
  * 运行短命令并返回 stdout/stderr。
  */
@@ -177,6 +216,7 @@ export function buildCodexExecArgs({ emptyCwd, schemaPath, outPath, imagePaths =
   }
 
   args.push(
+    '--json',
     '--ephemeral',
     '--skip-git-repo-check',
     '-s',
@@ -225,6 +265,37 @@ export async function runCodexStructured({
   });
 
   const startedAt = Date.now();
+  // 2.2 分段计时：只记 Codex 各事件到达的时刻（相对启动的毫秒数），不改变行为
+  const timing = { startedAt, threadStartedMs: null, turnStartedMs: null, firstOutputMs: null, fullTextMs: null, turnCompletedMs: null, exitMs: null };
+  let jsonBuf = '';
+  // 2.2：全文写完就立即交回结果，不等 Codex 收尾退出
+  let finishEarly = null;
+  let childRef = null;
+  const onEventLine = (line) => {
+    let ev;
+    try { ev = JSON.parse(line); } catch { return; }
+    const ms = Date.now() - startedAt;
+    if (ev.type === 'thread.started' && timing.threadStartedMs === null) timing.threadStartedMs = ms;
+    if (ev.type === 'turn.started' && timing.turnStartedMs === null) timing.turnStartedMs = ms;
+    if ((ev.type === 'item.completed' || ev.type === 'item.started') && timing.firstOutputMs === null) timing.firstOutputMs = ms;
+    if (ev.type === 'item.completed' && ev.item?.type === 'agent_message') {
+      const text = String(ev.item.text || '').trim();
+      if (text.startsWith('{')) {
+        timing.fullTextMs = ms;
+        try {
+          const parsedEarly = JSON.parse(text);
+          validateAgainstSchema(parsedEarly, schemaPath);
+          if (finishEarly) finishEarly(parsedEarly);
+        } catch {
+          // 早到的内容不完整或不合格，就照旧等 Codex 退出后读输出文件
+        }
+      }
+    }
+    if (ev.type === 'turn.completed') {
+      timing.turnCompletedMs = ms;
+      timing.usage = ev.usage || null;
+    }
+  };
 
   try {
     const execResult = await new Promise((resolve, reject) => {
@@ -236,6 +307,15 @@ export async function runCodexStructured({
         stdio: ['pipe', 'pipe', 'pipe'],
         env: { ...process.env }
       });
+      childRef = child;
+      finishEarly = (parsedEarly) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          timing.earlyReturn = true;
+          resolve({ code: 0, stdout, stderr, earlyData: parsedEarly });
+        }
+      };
 
       const timer = setTimeout(() => {
         if (!settled) {
@@ -246,7 +326,14 @@ export async function runCodexStructured({
       }, effectiveTimeoutMs);
 
       child.stdout.on('data', (chunk) => {
-        stdout += chunk.toString('utf8');
+        const text = chunk.toString('utf8');
+        stdout += text;
+        jsonBuf += text;
+        let idx;
+        while ((idx = jsonBuf.indexOf('\n')) >= 0) {
+          onEventLine(jsonBuf.slice(0, idx));
+          jsonBuf = jsonBuf.slice(idx + 1);
+        }
       });
       child.stderr.on('data', (chunk) => {
         stderr += chunk.toString('utf8');
@@ -259,6 +346,7 @@ export async function runCodexStructured({
         }
       });
       child.on('close', (code) => {
+        timing.exitMs = Date.now() - startedAt;
         if (!settled) {
           settled = true;
           clearTimeout(timer);
@@ -269,6 +357,23 @@ export async function runCodexStructured({
       child.stdin.write(prompt, 'utf8');
       child.stdin.end();
     });
+
+    if (execResult.earlyData) {
+      // Codex 还在收尾，等它退出后再删临时输出文件
+      childRef?.on('close', () => {
+        try {
+          if (fs.existsSync(outPath)) fs.unlinkSync(outPath);
+        } catch {
+          // 忽略清理临时文件异常
+        }
+      });
+      timing.returnedMs = Date.now() - startedAt;
+      return {
+        data: execResult.earlyData,
+        durationMs: Date.now() - startedAt,
+        timing
+      };
+    }
 
     if (execResult.code !== 0) {
       const errTail = (execResult.stderr || execResult.stdout || '').trim().split(/\r?\n/).slice(-8).join('\n');
@@ -293,9 +398,11 @@ export async function runCodexStructured({
 
     validateAgainstSchema(parsed, schemaPath);
 
+    timing.returnedMs = Date.now() - startedAt;
     return {
       data: parsed,
-      durationMs: Date.now() - startedAt
+      durationMs: Date.now() - startedAt,
+      timing
     };
   } finally {
     try {

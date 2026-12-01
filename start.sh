@@ -4,7 +4,7 @@ set -euo pipefail
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 
 PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
-PORT="${PORT:-3851}"
+PORT="${PORT:-3856}"
 URL="http://127.0.0.1:${PORT}"
 
 if lsof -iTCP:"${PORT}" -sTCP:LISTEN >/dev/null 2>&1; then
@@ -22,7 +22,7 @@ SERVER_PID=$!
 
 for _ in $(seq 1 25); do
   if lsof -iTCP:"${PORT}" -sTCP:LISTEN >/dev/null 2>&1; then
-    echo "落地把关 v2.1 已启动（PID ${SERVER_PID}）：${URL}"
+    echo "落地把关 v6 已启动（PID ${SERVER_PID}）：${URL}"
     open "${URL}"
     exit 0
   fi

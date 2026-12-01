@@ -1700,3 +1700,502 @@ textarea:focus, input:focus, select:focus {
     grid-template-columns: 1fr;
   }
 }
+
+/* 2.2：确认按钮、需求变化记录、需求核对卡 */
+.confirm-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.anchor-history-fold {
+  margin-top: 10px;
+  font-size: 12.5px;
+  color: var(--text-sub);
+}
+
+.anchor-history-fold > summary {
+  cursor: pointer;
+}
+
+.anchor-history-list {
+  margin: 8px 0 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.anchor-history-item {
+  line-height: 1.5;
+}
+
+.anchor-history-item.is-current .anchor-history-goal {
+  color: var(--ok);
+}
+
+.anchor-history-meta {
+  font-size: 12px;
+  color: var(--text-sub);
+}
+
+.anchor-history-goal {
+  color: var(--text-main);
+  margin: 2px 0 4px;
+  overflow-wrap: anywhere;
+}
+
+.need-check-card {
+  margin-bottom: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #f8faff;
+  border: 1px solid #b7c8eb;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.need-check-title {
+  font-weight: 700;
+  color: #1e3b7a;
+  font-size: 14px;
+}
+
+.need-check-row {
+  color: var(--text-sub);
+  overflow-wrap: anywhere;
+}
+
+.need-check-row.is-new {
+  color: #183570;
+  font-weight: 600;
+}
+
+.need-check-label {
+  display: inline-block;
+  min-width: 7em;
+  margin-right: 6px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-sub);
+}
+
+.need-check-why,
+.need-check-foot {
+  font-size: 12px;
+  color: var(--text-sub);
+}
+
+.need-check-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+/* 2.2：卡片四行 + 到底差在哪 */
+.product-card-rows {
+  margin: 8px 0 0;
+  display: grid;
+  grid-template-columns: 7.5em 1fr;
+  gap: 6px 10px;
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: left;
+}
+
+.product-card-rows dt {
+  color: var(--text-sub);
+  font-size: 12px;
+  padding-top: 1px;
+}
+
+.product-card-rows dd {
+  margin: 0;
+  color: var(--text-main);
+  overflow-wrap: anywhere;
+}
+
+.compare-one-line {
+  margin-bottom: 10px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: var(--ok-bg);
+  border: 1px solid #b8dfc6;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.compare-table-wrap {
+  overflow-x: auto;
+}
+
+.compare-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.compare-table th,
+.compare-table td {
+  border: 1px solid var(--border);
+  padding: 7px 9px;
+  text-align: left;
+  vertical-align: top;
+  min-width: 7em;
+}
+
+.compare-table thead th {
+  background: var(--bg-muted);
+  font-weight: 600;
+}
+
+.compare-table tbody th {
+  color: var(--text-sub);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.choice-meaning-list {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.choice-meaning-list li {
+  display: grid;
+  grid-template-columns: 3em 1fr;
+  gap: 2px 8px;
+}
+
+.choice-mark {
+  grid-row: span 2;
+  font-weight: 700;
+}
+
+.choice-loss {
+  color: var(--text-sub);
+}
+
+/* 2.2：回复方向点选 */
+.direction-pick-title {
+  font-weight: 700;
+  font-size: 13.5px;
+  margin-bottom: 8px;
+}
+
+.direction-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.direction-option {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  width: 100%;
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text-main);
+  font: inherit;
+  cursor: pointer;
+}
+
+.direction-option.selected {
+  border-color: var(--primary);
+  background: var(--ok-bg);
+}
+
+.direction-radio {
+  color: var(--primary);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.direction-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.direction-title {
+  font-weight: 700;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.direction-line {
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.direction-line.is-note {
+  color: var(--text-sub);
+  font-size: 12.5px;
+}
+
+/* 2.2：软件建议卡 + 软件想过 */
+.product-picture-card.is-tool-side {
+  border-color: #b9d6c4;
+  background: #f3faf6;
+}
+
+.kind-tool {
+  background: #1f5f46;
+  color: #ffffff;
+}
+
+.tool-note-line {
+  margin-top: 10px;
+  font-size: 12.5px;
+  color: var(--text-sub);
+  line-height: 1.5;
+}
+
+/* 2.2：旧开场话提醒 */
+.prompt-sent-check {
+  margin: 8px 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #fff9e6;
+  border: 1px solid #ead18d;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.prompt-sent-check-title {
+  font-weight: 700;
+  color: #6b4c14;
+  overflow-wrap: anywhere;
+}
+
+.prompt-sent-check-sub {
+  color: #6b4c14;
+  margin-top: 2px;
+}
+
+.prompt-sent-check-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.prompt-sent-choice {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text-main);
+  font: inherit;
+  cursor: pointer;
+}
+
+.prompt-sent-choice:hover {
+  border-color: var(--primary);
+}
+
+.prompt-sent-choice-label {
+  font-weight: 600;
+}
+
+.prompt-sent-choice-preview {
+  font-size: 12.5px;
+  color: var(--text-sub);
+  overflow-wrap: anywhere;
+}
+
+/* 2.2：同一个生活例子讲差别 */
+.example-setup {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-muted);
+  line-height: 1.6;
+  font-size: 13.5px;
+}
+
+.example-list {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.example-item-title {
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+
+.example-line {
+  display: grid;
+  grid-template-columns: 8.5em 1fr;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.example-label {
+  color: var(--text-sub);
+  font-size: 12px;
+  padding-top: 1px;
+}
+
+.example-combine {
+  margin-top: 12px;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+/* 2.2：软件改进版标明改进自哪张 */
+.tool-improves-line {
+  font-size: 12.5px;
+  color: var(--primary);
+  margin-top: 2px;
+}
+
+/* 2.2：设置页模型说明和加速开关 */
+.setting-note {
+  margin-top: 4px;
+  font-size: 12.5px;
+  color: var(--text-sub);
+}
+
+.setting-switch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  font-size: 13.5px;
+  cursor: pointer;
+}
+
+/* v6：落地检查 */
+.landing-check-card {
+  margin-bottom: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+.landing-check-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.landing-check-title {
+  font-weight: 700;
+  font-size: 14.5px;
+}
+
+.landing-level {
+  font-size: 12.5px;
+  color: var(--text-sub);
+}
+
+.landing-red-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.landing-red-list li {
+  overflow-wrap: anywhere;
+}
+
+.landing-red-dot {
+  color: var(--danger);
+  margin-right: 6px;
+}
+
+.landing-green {
+  color: var(--ok);
+}
+
+.landing-gate {
+  color: var(--text-main);
+  overflow-wrap: anywhere;
+}
+
+.landing-ask {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #f8faff;
+  border: 1px solid #b7c8eb;
+  overflow-wrap: anywhere;
+}
+
+.landing-ask-title {
+  font-weight: 700;
+  color: #1e3b7a;
+  margin-bottom: 2px;
+}
+
+.landing-ask-hint {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-sub);
+}
+
+.landing-scan-fold {
+  font-size: 12.5px;
+  color: var(--text-sub);
+}
+
+.landing-scan-fold summary {
+  cursor: pointer;
+}
+
+.landing-scan-fold ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.landing-scan-fold code {
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.landing-scan-none {
+  font-size: 12.5px;
+  color: var(--text-sub);
+}

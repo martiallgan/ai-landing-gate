@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>落地把关 v2.1 — 先选产品样子，再出首推</title>
+  <title>落地把关 v6 — 先选产品样子，再出首推</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -11,7 +11,7 @@
     <!-- 左侧任务栏 -->
     <aside class="sidebar">
       <div class="brand-box">
-        <div class="brand-title">落地把关 v2.1</div>
+        <div class="brand-title">落地把关 v6</div>
         <div class="brand-sub">贴入对面 AI 回复，一次出齐各版产品样子与唯一首推；点选要哪版，1 键写回复，细节随时在下面问</div>
       </div>
 
@@ -67,7 +67,16 @@
 
           <div id="anchor-confirm-bar" class="confirm-bar hidden">
             <span id="anchor-confirm-hint" class="confirm-hint"></span>
+            <div id="anchor-confirm-actions" class="confirm-actions hidden">
+              <button id="btn-anchor-yes" class="btn btn-primary btn-sm" type="button">对，就是这个</button>
+              <button id="btn-anchor-no" class="btn btn-ghost btn-sm" type="button">不对，改一下</button>
+            </div>
           </div>
+
+          <details id="anchor-history-fold" class="anchor-history-fold hidden">
+            <summary id="anchor-history-summary">需求改过 0 次</summary>
+            <ol id="anchor-history-list" class="anchor-history-list"></ol>
+          </details>
 
           <form id="anchor-edit-form" class="anchor-edit-form hidden">
             <div class="form-row">
@@ -95,7 +104,7 @@
 
           <div class="goal-quick-card">
             <label class="field-label" for="goal-input">你本来想干嘛（1 句话写个大概就行）</label>
-            <textarea id="goal-input" rows="2" placeholder="例如：我想把团队周报工具的分析结果改得简单点，打开第一眼就知道先改哪一条，重要风险别藏起来。"></textarea>
+            <textarea id="goal-input" rows="2" placeholder="用你自己的话写：想做成什么、做完你想看到什么。写个大概就行，后面随时能改。"></textarea>
 
             <details id="quick-first-prompt-fold" class="audit-details-fold" style="margin-top:8px;">
               <summary>还没问对面 AI？点这里直接帮我写第一句</summary>
@@ -134,7 +143,8 @@
                 </div>
               </div>
 
-              <details class="prompt-sent-details">
+              <div id="prompt-sent-check" class="prompt-sent-check hidden"></div>
+              <details class="prompt-sent-details" id="prompt-sent-details">
                 <summary>查看或修改“当时发给对方 AI 的话”（选填）</summary>
                 <textarea id="audit-prompt-sent" rows="3" placeholder="如果你自己先在外面问过那个 AI，把你发出去的原话贴这里，分析更准"></textarea>
               </details>
@@ -232,19 +242,15 @@
       </div>
 
       <div class="form-row">
-        <label for="setting-model">指定模型（留空则用本机默认）</label>
-        <input id="setting-model" type="text" placeholder="例如 gpt-6.2-astra" />
+        <label for="setting-model">模型</label>
+        <select id="setting-model"></select>
+        <div id="setting-model-note" class="setting-note"></div>
       </div>
 
       <div class="form-row-two">
         <div class="form-row">
           <label for="setting-effort">思考深度（影响耗时）</label>
-          <select id="setting-effort">
-            <option value="low">low（最快，约 10-20 秒）</option>
-            <option value="medium">medium（更细致，较慢）</option>
-            <option value="high">high（深度审查，耗时较长）</option>
-            <option value="xhigh">xhigh（极深，需调大超时）</option>
-          </select>
+          <select id="setting-effort"></select>
         </div>
         <div class="form-row">
           <label for="setting-strictness">把关尺度</label>
@@ -257,8 +263,11 @@
 
       <div class="form-row-two">
         <div class="form-row">
-          <label for="setting-tier">Service Tier</label>
-          <input id="setting-tier" type="text" placeholder="例如 priority" />
+          <label for="setting-fast">加速</label>
+          <label class="setting-switch">
+            <input id="setting-fast" type="checkbox" />
+            <span id="setting-fast-label">开（更快，更耗额度）</span>
+          </label>
         </div>
         <div class="form-row">
           <label for="setting-timeout">单次超时上限（秒）</label>

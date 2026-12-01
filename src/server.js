@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createStore } from './store.js';
+import { createStore, ANCHOR_CHANGE_SOURCES } from './store.js';
+import { listLocalCodexModels } from './llm/codexRunner.js';
+import { buildActionScanText, scanActionsForReply } from './actionScan.js';
 import {
   buildGatePrompt,
   buildPreviewPrompt,
@@ -206,6 +208,11 @@ export function createApp({
       return;
     }
 
+    if (method === 'GET' && pathname === '/api/models') {
+      sendJson(res, 200, { models: listLocalCodexModels() });
+      return;
+    }
+
     if (method === 'GET' && pathname === '/api/settings') {
       sendJson(res, 200, { settings: activeStore.getSettings() });
       return;
@@ -253,7 +260,8 @@ export function createApp({
         anchor: incomingAnchor,
         title: body.title,
         confirmed,
-        saveSnapshot: Boolean(body.saveSnapshot)
+        saveSnapshot: Boolean(body.saveSnapshot),
+        source: ANCHOR_CHANGE_SOURCES.includes(body.source) ? body.source : ''
       });
       sendJson(res, 200, { task: updated });
       return;
@@ -420,6 +428,7 @@ export function createApp({
 
     const auditMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/audit$/);
     if (method === 'POST' && auditMatch) {
+      const requestReceivedAt = Date.now();
       const taskId = decodeURIComponent(auditMatch[1]);
       const task = activeStore.getTask(taskId);
       if (!task) {
@@ -472,6 +481,13 @@ export function createApp({
         ...recentChatInputs
       ]);
 
+      // v6：分析前先用程序扫描对方工作记录里的删除/改名/覆盖操作
+      // 只查这一轮：从用户上一次贴回复之后，到这次贴回复为止
+      const untilIso = new Date(requestReceivedAt).toISOString();
+      const prevAudits = Array.isArray(task.audits) ? task.audits : [];
+      const sinceIso = prevAudits.length > 0 ? String(prevAudits[prevAudits.length - 1].createdAt || '') : '';
+      const actionScanText = buildActionScanText(aiReply, untilIso, sinceIso);
+      const actionScan = scanActionsForReply(aiReply, untilIso, sinceIso);
       const prompt = buildAuditPrompt({
         task,
         promptSent,
@@ -482,10 +498,12 @@ export function createApp({
         chosenVersion,
         productPreview,
         fileContext,
+        actionScanText,
+        untilIso,
         settings
       });
 
-      const { data: result, durationMs } = await activeRunner({
+      const { data: result, durationMs, timing: runTiming } = await activeRunner({
         kind: 'audit',
         prompt,
         schemaPath: auditSchemaPath,
@@ -502,7 +520,9 @@ export function createApp({
         productPreview,
         filesRead: fileContext.filesRead,
         result,
-        durationMs
+        durationMs,
+        actionScan: { sinceIso, untilIso, logs: actionScan },
+        timing: runTiming ? { ...runTiming, requestReceivedAt, savedAt: Date.now() } : { requestReceivedAt, savedAt: Date.now() }
       });
 
       sendJson(res, 200, saved);
@@ -530,6 +550,9 @@ export function createApp({
       const customRequirement = typeof body.customRequirement === 'string'
         ? body.customRequirement.trim()
         : '';
+      const chosenVersions = Array.isArray(body.chosenVersions)
+        ? body.chosenVersions.filter((v) => v && typeof v === 'object').slice(0, 10)
+        : [];
       const rawUpdatedAnchor = body.updatedAnchor && typeof body.updatedAnchor === 'object'
         ? body.updatedAnchor
         : null;
@@ -560,6 +583,8 @@ export function createApp({
         confirmedAnchor: activeAnchor,
         selectedOptions,
         chosenVersion,
+        chosenVersions,
+        userPickedCard: body.userPickedCard !== false,
         customRequirement,
         fileContext,
         settings
@@ -575,6 +600,8 @@ export function createApp({
       const saved = activeStore.appendAuditReply(taskId, auditId, {
         selectedOptions,
         chosenVersion,
+        chosenVersions,
+        userPickedCard: body.userPickedCard !== false,
         customRequirement,
         updatedAnchor: rawUpdatedAnchor,
         filesRead: fileContext.filesRead,
@@ -831,13 +858,13 @@ export function createApp({
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === __filename;
 
 if (isMain) {
-  const port = Number(process.env.PORT) || 3851;
+  const port = Number(process.env.PORT) || 3856;
   const host = process.env.HOST || '127.0.0.1';
   const server = createApp();
 
   server.on('error', (err) => {
     if (err.code === 'EADDRINUSE') {
-      console.error(`端口 ${port} 已被占用，可改用 PORT=3852 npm start 启动。`);
+      console.error(`端口 ${port} 已被占用，可改用 PORT=3857 npm start 启动。`);
     } else {
       console.error('服务启动失败：', err.message);
     }
@@ -845,6 +872,6 @@ if (isMain) {
   });
 
   server.listen(port, host, () => {
-    console.log(`落地把关 v2.1 已启动：http://${host}:${port}`);
+    console.log(`落地把关 v6 已启动：http://${host}:${port}`);
   });
 }

@@ -81,6 +81,33 @@ export function normalizeAnchor(input, fallback = emptyAnchor()) {
 /**
  * 根据把关决策与验货结论推断任务状态。
  */
+const ANCHOR_HISTORY_LIMIT = 30;
+
+/**
+ * 2.2：需求变化记录的一条。每次顶部需求被确认、替换或撤回都记一笔，方便以后退回任意一版。
+ */
+function makeAnchorHistoryEntry(task, source, at) {
+  return {
+    id: crypto.randomUUID(),
+    at: at || nowIso(),
+    title: task.title || '',
+    anchor: normalizeAnchor(task.anchor),
+    confirmed: Boolean(task.anchorConfirmed),
+    source: source || ''
+  };
+}
+
+function appendAnchorHistory(current, next, source, at) {
+  const history = Array.isArray(current.anchorHistory) ? [...current.anchorHistory] : [];
+  if (history.length === 0 && current.anchor?.realGoal) {
+    history.push(makeAnchorHistoryEntry(current, current.anchorConfirmed ? '最初确认的' : '最初记下的（当时还没确认）', current.anchorConfirmedAt || current.createdAt));
+  }
+  history.push(makeAnchorHistoryEntry(next, source, at));
+  return history.slice(-ANCHOR_HISTORY_LIMIT);
+}
+
+export const ANCHOR_CHANGE_SOURCES = ['你手动改的', '你确认就是这个', '你采纳了工具的建议', '你确认原来的没变', '退回到旧版'];
+
 function deriveStatusFromGate(decision) {
   if (decision === 'ready') return 'ready_to_send';
   if (decision === 'objection_block') return 'blocked_by_gate';
@@ -127,7 +154,7 @@ export function createStore({ dataDir, codexDefaults = {} }) {
 
   function updateSettings(patch) {
     const current = getSettings();
-    const allowedEfforts = new Set(['low', 'medium', 'high', 'xhigh']);
+    const allowedEfforts = new Set(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
     const allowedStrictness = new Set(['strict', 'balanced']);
 
     const next = {
@@ -182,6 +209,7 @@ export function createStore({ dataDir, codexDefaults = {} }) {
       audits: [],
       verifications: [],
       chatMessages: [],
+      anchorHistory: [],
       draftInput: typeof initialInput === 'string' ? initialInput : ''
     };
     tasks.push(task);
@@ -226,7 +254,7 @@ export function createStore({ dataDir, codexDefaults = {} }) {
    * 显式确认或取消确认任务的三项需求（具体需求、成功标准、不可破约束）。
    * saveSnapshot=true 时保留更新前快照，供用户随时一键撤回。
    */
-  function confirmAnchor(id, { anchor, title, confirmed = true, saveSnapshot = false } = {}) {
+  function confirmAnchor(id, { anchor, title, confirmed = true, saveSnapshot = false, source = '' } = {}) {
     const tasks = loadTasks();
     const index = tasks.findIndex((item) => item.id === id);
     if (index === -1) return null;
@@ -245,6 +273,12 @@ export function createStore({ dataDir, codexDefaults = {} }) {
       anchorConfirmedAt: confirmed ? timestamp : null,
       updatedAt: timestamp
     };
+
+    // 2.2：需求换了，“你本来想干嘛”也跟着换，免得下一轮又把旧话送进去
+    if (nextAnchor.realGoal && nextAnchor.realGoal !== String(current.anchor?.realGoal || '').trim()) {
+      next.draftInput = nextAnchor.realGoal;
+    }
+    next.anchorHistory = appendAnchorHistory(current, next, source || (confirmed ? '你手动改的' : '只保存没确认'), timestamp);
 
     if (saveSnapshot) {
       next.previousAnchorSnapshot = {
@@ -284,6 +318,10 @@ export function createStore({ dataDir, codexDefaults = {} }) {
       previousAnchorSnapshot: null,
       updatedAt: timestamp
     };
+    if (next.anchor.realGoal && next.anchor.realGoal !== String(current.anchor?.realGoal || '').trim()) {
+      next.draftInput = next.anchor.realGoal;
+    }
+    next.anchorHistory = appendAnchorHistory(current, next, '撤回到上一次', timestamp);
 
     tasks[index] = next;
     saveTasks(tasks);
@@ -404,11 +442,11 @@ export function createStore({ dataDir, codexDefaults = {} }) {
 
     const cleanRoughGoal = preview.roughGoal;
     const nextDraftInput = cleanRoughGoal || current.draftInput || '';
-    const nextAnchor = current.anchor?.realGoal
-      ? normalizeAnchor(current.anchor)
-      : cleanRoughGoal
-        ? normalizeAnchor({ realGoal: cleanRoughGoal }, current.anchor)
-        : normalizeAnchor(current.anchor);
+    // 2.2：需求没经用户确认前，顶部需求跟着用户最新写的那句话走，不被第一次写下的话（或示例句）锁死
+    const userChangedWords = cleanRoughGoal && cleanRoughGoal !== String(current.draftInput || '').trim();
+    const nextAnchor = !current.anchorConfirmed && cleanRoughGoal && (userChangedWords || !current.anchor?.realGoal)
+      ? normalizeAnchor({ realGoal: cleanRoughGoal }, current.anchor)
+      : normalizeAnchor(current.anchor);
 
     const shouldUpdateTitle =
       (!current.title || current.title === '未命名任务' || current.title === '临时验货任务') &&
@@ -439,7 +477,9 @@ export function createStore({ dataDir, codexDefaults = {} }) {
     productPreview = null,
     filesRead = [],
     result,
-    durationMs
+    durationMs,
+    timing = null,
+    actionScan = null
   }) {
     const tasks = loadTasks();
     const index = tasks.findIndex((item) => item.id === id);
@@ -459,16 +499,18 @@ export function createStore({ dataDir, codexDefaults = {} }) {
       productPreview: productPreview || null,
       filesRead: Array.isArray(filesRead) ? filesRead : [],
       result,
+      timing: timing || null,
+      actionScan: actionScan || null,
       replies: []
     };
 
     const cleanRoughGoal = typeof roughGoal === 'string' ? roughGoal.trim() : '';
     const nextDraftInput = cleanRoughGoal || current.draftInput || '';
-    const nextAnchor = current.anchor?.realGoal
-      ? normalizeAnchor(current.anchor)
-      : cleanRoughGoal
-        ? normalizeAnchor({ realGoal: cleanRoughGoal }, current.anchor)
-        : normalizeAnchor(current.anchor);
+    // 2.2：需求没经用户确认前，顶部需求跟着用户最新写的那句话走，不被第一次写下的话（或示例句）锁死
+    const userChangedWords = cleanRoughGoal && cleanRoughGoal !== String(current.draftInput || '').trim();
+    const nextAnchor = !current.anchorConfirmed && cleanRoughGoal && (userChangedWords || !current.anchor?.realGoal)
+      ? normalizeAnchor({ realGoal: cleanRoughGoal }, current.anchor)
+      : normalizeAnchor(current.anchor);
 
     const shouldUpdateTitle =
       (!current.title || current.title === '未命名任务' || current.title === '临时验货任务') &&
@@ -496,6 +538,8 @@ export function createStore({ dataDir, codexDefaults = {} }) {
   function appendAuditReply(taskId, auditId, {
     selectedOptions = [],
     chosenVersion = null,
+    chosenVersions = [],
+    userPickedCard = true,
     customRequirement = '',
     updatedAnchor = null,
     filesRead = [],
@@ -523,6 +567,8 @@ export function createStore({ dataDir, codexDefaults = {} }) {
       durationMs: Number.isFinite(durationMs) ? durationMs : 0,
       selectedOptions: Array.isArray(selectedOptions) ? selectedOptions : [],
       chosenVersion: chosenVersion && typeof chosenVersion === 'object' ? chosenVersion : null,
+      chosenVersions: Array.isArray(chosenVersions) ? chosenVersions : [],
+      userPickedCard: userPickedCard !== false,
       customRequirement: typeof customRequirement === 'string' ? customRequirement : '',
       confirmedAnchor: nextAnchor,
       filesRead: Array.isArray(filesRead) ? filesRead : [],

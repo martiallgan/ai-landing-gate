@@ -1,41 +1,71 @@
 {
   "type": "object",
   "properties": {
-    "taskTitle": { "type": "string" },
+    "taskTitle": {
+      "type": "string"
+    },
     "productVersions": {
       "type": "array",
-      "minItems": 1,
-      "maxItems": 4,
+      "minItems": 0,
+      "maxItems": 10,
       "items": {
         "type": "object",
         "properties": {
-          "id": { "type": "string" },
+          "id": {
+            "type": "string"
+          },
           "sourceType": {
             "type": "string",
-            "enum": ["ai", "user", "alternative", "reframe"]
+            "enum": [
+              "ai",
+              "user",
+              "alternative",
+              "reframe",
+              "tool"
+            ]
           },
-          "badgeLabel": { "type": "string" },
-          "headline": { "type": "string" },
-          "whatItLooksLike": { "type": "string" },
-          "keyDifference": { "type": "string" },
-          "proposedTitle": { "type": "string" },
-          "proposedGoal": { "type": "string" }
+          "badgeLabel": {
+            "type": "string"
+          },
+          "headline": {
+            "type": "string"
+          },
+          "youGet": {
+            "type": "string"
+          },
+          "solvesWhich": {
+            "type": "string"
+          },
+          "youDo": {
+            "type": "string"
+          },
+          "cost": {
+            "type": "string"
+          },
+          "improvesId": {
+            "type": "string"
+          }
         },
         "required": [
           "id",
           "sourceType",
           "badgeLabel",
           "headline",
-          "whatItLooksLike",
-          "keyDifference",
-          "proposedTitle",
-          "proposedGoal"
+          "youGet",
+          "solvesWhich",
+          "youDo",
+          "cost",
+          "improvesId"
         ],
         "additionalProperties": false
       }
     },
-    "recommendedVersionId": { "type": "string" },
-    "unconfirmedPremiseNote": { "type": "string" },
+    "recommendedVersionId": {
+      "type": "string"
+    },
+    "unconfirmedPremiseNote": {
+      "type": "string"
+    },
     "verdict": {
       "type": "string",
       "enum": [
@@ -45,20 +75,38 @@
         "emotion_appeasement"
       ]
     },
-    "verdictLabel": { "type": "string" },
-    "oneLineConclusion": { "type": "string" },
-    "recommendedOptionId": { "type": "string" },
+    "verdictLabel": {
+      "type": "string"
+    },
+    "oneLineConclusion": {
+      "type": "string"
+    },
+    "recommendedOptionId": {
+      "type": "string"
+    },
     "decisionOptions": {
       "type": "array",
       "items": {
         "type": "object",
         "properties": {
-          "id": { "type": "string" },
-          "title": { "type": "string" },
-          "isRecommended": { "type": "boolean" },
-          "whatYouDoNext": { "type": "string" },
-          "tradeoff": { "type": "string" },
-          "commandFocus": { "type": "string" }
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "isRecommended": {
+            "type": "boolean"
+          },
+          "whatYouDoNext": {
+            "type": "string"
+          },
+          "tradeoff": {
+            "type": "string"
+          },
+          "commandFocus": {
+            "type": "string"
+          }
         },
         "required": [
           "id",
@@ -76,11 +124,21 @@
       "items": {
         "type": "object",
         "properties": {
-          "issue": { "type": "string" },
-          "whyItMatters": { "type": "string" },
-          "fixDirection": { "type": "string" }
+          "issue": {
+            "type": "string"
+          },
+          "whyItMatters": {
+            "type": "string"
+          },
+          "fixDirection": {
+            "type": "string"
+          }
         },
-        "required": ["issue", "whyItMatters", "fixDirection"],
+        "required": [
+          "issue",
+          "whyItMatters",
+          "fixDirection"
+        ],
         "additionalProperties": false
       }
     },
@@ -89,19 +147,224 @@
       "items": {
         "type": "object",
         "properties": {
-          "suggestion": { "type": "string" },
-          "plainMeaning": { "type": "string" },
+          "suggestion": {
+            "type": "string"
+          },
+          "plainMeaning": {
+            "type": "string"
+          },
           "verdict": {
             "type": "string",
-            "enum": ["保留", "修改", "否掉"]
+            "enum": [
+              "保留",
+              "修改",
+              "否掉"
+            ]
           },
-          "reason": { "type": "string" }
+          "reason": {
+            "type": "string"
+          }
         },
-        "required": ["suggestion", "plainMeaning", "verdict", "reason"],
+        "required": [
+          "suggestion",
+          "plainMeaning",
+          "verdict",
+          "reason"
+        ],
         "additionalProperties": false
       }
     },
-    "userBlindSpotNote": { "type": "string" }
+    "userBlindSpotNote": {
+      "type": "string"
+    },
+    "needCheck": {
+      "type": "object",
+      "properties": {
+        "suspectNeedChanged": {
+          "type": "boolean"
+        },
+        "whatYouSeemToWantNow": {
+          "type": "string"
+        },
+        "whyIThinkSo": {
+          "type": "string"
+        },
+        "addedNotFromUser": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "suspectNeedChanged",
+        "whatYouSeemToWantNow",
+        "whyIThinkSo",
+        "addedNotFromUser"
+      ],
+      "additionalProperties": false
+    },
+    "comparison": {
+      "type": "object",
+      "properties": {
+        "oneLine": {
+          "type": "string"
+        },
+        "sameQuestion": {
+          "type": "boolean"
+        },
+        "mixedNote": {
+          "type": "string"
+        },
+        "conflicts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "versionIds": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "versionIds",
+              "why"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "toolSuggestionNote": {
+          "type": "string"
+        },
+        "exampleSetup": {
+          "type": "string"
+        },
+        "perVersion": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "versionId": {
+                "type": "string"
+              },
+              "inExample": {
+                "type": "string"
+              },
+              "youWillFeel": {
+                "type": "string"
+              },
+              "thinkFirst": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "versionId",
+              "inExample",
+              "youWillFeel",
+              "thinkFirst"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "combineNote": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "oneLine",
+        "sameQuestion",
+        "mixedNote",
+        "conflicts",
+        "toolSuggestionNote",
+        "exampleSetup",
+        "perVersion",
+        "combineNote"
+      ],
+      "additionalProperties": false
+    },
+    "checklist": {
+      "type": "object",
+      "properties": {
+        "level": {
+          "type": "string",
+          "enum": [
+            "轻",
+            "重"
+          ]
+        },
+        "levelWhy": {
+          "type": "string"
+        },
+        "redLights": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "enum": [
+                  "R1",
+                  "R2",
+                  "R3",
+                  "R4",
+                  "R5"
+                ]
+              },
+              "hit": {
+                "type": "boolean"
+              },
+              "what": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "hit",
+              "what"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "gate": {
+          "type": "object",
+          "properties": {
+            "current": {
+              "type": "string",
+              "enum": [
+                "G1",
+                "G2",
+                "G3",
+                "都过了"
+              ]
+            },
+            "why": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "current",
+            "why"
+          ],
+          "additionalProperties": false
+        },
+        "askUser": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "level",
+        "levelWhy",
+        "redLights",
+        "gate",
+        "askUser"
+      ],
+      "additionalProperties": false
+    }
   },
   "required": [
     "taskTitle",
@@ -115,7 +378,10 @@
     "decisionOptions",
     "keyIssues",
     "suggestionBreakdowns",
-    "userBlindSpotNote"
+    "userBlindSpotNote",
+    "needCheck",
+    "comparison",
+    "checklist"
   ],
   "additionalProperties": false
 }

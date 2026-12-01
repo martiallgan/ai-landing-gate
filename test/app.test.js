@@ -14,6 +14,8 @@ import {
   buildVerifyReplyPrompt
 } from '../src/prompts.js';
 import { buildCodexExecArgs } from '../src/llm/codexRunner.js';
+import { scanActionsInLog, buildActionScanText } from '../src/actionScan.js';
+import { buildUserTimeline } from '../src/prompts.js';
 import { createApp } from '../src/server.js';
 import {
   extractLocalPaths,
@@ -316,10 +318,9 @@ test('prompts 在未确认前分两步（先出猜测选项，再提出需求）
     aiSource: 'ChatGPT'
   });
   assert.match(auditPrompt, /productVersions/);
-  assert.match(auditPrompt, /1–4 个产品样子/);
-  assert.match(auditPrompt, /只输出 1 个版本/);
-  assert.match(auditPrompt, /sourceType 为 "reframe"/);
-  assert.match(auditPrompt, /严禁硬凑 reframe 卡片/);
+  assert.match(auditPrompt, /对方给了几个方案就出几张卡/);
+  assert.match(auditPrompt, /sourceType 写 "tool"/);
+  assert.match(auditPrompt, /toolSuggestionNote/);
   assert.match(auditPrompt, /unconfirmedPremiseNote/);
   assert.match(auditPrompt, /recommendedVersionId/);
   assert.match(auditPrompt, /现阶段这件事到底是怎么回事/);
@@ -327,7 +328,8 @@ test('prompts 在未确认前分两步（先出猜测选项，再提出需求）
   assert.match(auditPrompt, /recommendedOptionId/);
   assert.match(auditPrompt, /keyIssues/);
   assert.match(auditPrompt, /suggestionBreakdowns/);
-  assert.match(auditPrompt, /必须只有 1 项/);
+  assert.match(auditPrompt, /只列这一轮真正说得通的方向/);
+  assert.match(auditPrompt, /不准为了让用户有得选而硬凑方向/);
   assert.match(auditPrompt, /用户参考过的版本：备选：折叠抽屉版 — 首改项旁带抽屉按钮/);
   assert.match(auditPrompt, /严禁抠字眼/);
   assert.match(auditPrompt, /严禁把“不读文件”/);
@@ -1110,4 +1112,245 @@ test('跳出假设卡片(reframe)、底部纠偏注入与快照撤回机制', as
     }
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('2.2：没确认的需求跟着用户最新的话走、每次改需求都留记录可退回、提示词不夹带', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-v22-'));
+  const store = createStore({ dataDir });
+  const task = store.createTask({ title: '未命名任务' });
+  const fakeResult = { taskTitle: '测试', verdict: 'mixed', productVersions: [] };
+
+  // 第一次写的话（哪怕是示例句）只是草稿
+  let saved = store.appendAuditRound(task.id, { aiReply: '回复一', roughGoal: '示例句：做个甲', result: fakeResult });
+  assert.equal(saved.task.anchor.realGoal, '示例句：做个甲');
+  assert.equal(saved.task.anchorConfirmed, false);
+
+  // 用户改了自己的话，没确认前顶部需求跟着走，不被第一次锁死
+  saved = store.appendAuditRound(task.id, { aiReply: '回复二', roughGoal: '我其实要做乙', result: fakeResult });
+  assert.equal(saved.task.anchor.realGoal, '我其实要做乙');
+
+  // 用户确认后，再改输入框也不会悄悄改掉已确认的需求
+  store.confirmAnchor(task.id, { anchor: { realGoal: '我其实要做乙' }, confirmed: true, source: '你确认就是这个' });
+  saved = store.appendAuditRound(task.id, { aiReply: '回复三', roughGoal: '随手写的丙', result: fakeResult });
+  assert.equal(saved.task.anchor.realGoal, '我其实要做乙');
+
+  // 换需求、再退回，每一步都有记录
+  store.confirmAnchor(task.id, { anchor: { realGoal: '做丁' }, confirmed: true, saveSnapshot: true, source: '你采纳了工具的建议' });
+  const reverted = store.revertAnchor(task.id).task;
+  assert.equal(reverted.anchor.realGoal, '我其实要做乙');
+  const sources = reverted.anchorHistory.map((h) => h.source);
+  assert.deepEqual(sources, ['最初记下的（当时还没确认）', '你确认就是这个', '你采纳了工具的建议', '撤回到上一次']);
+  assert.equal(reverted.anchorHistory[0].anchor.realGoal, '我其实要做乙');
+
+  // 审核要先核对需求本身，回复话术不夹带，提示词里不再写死“周报”
+  const auditPrompt = buildAuditPrompt({ task: reverted, aiReply: 'x', promptSent: 'y' });
+  assert.match(auditPrompt, /needCheck/);
+  assert.match(auditPrompt, /先怀疑需求，再怀疑对方 AI/);
+  const unconfirmed = { ...reverted, anchorConfirmed: false };
+  const replyPrompt = buildReplyCommandPrompt({ task: unconfirmed, audit: { aiReply: 'x', result: {} }, customRequirement: '补一句' });
+  assert.match(replyPrompt, /不夹带铁律/);
+  assert.match(replyPrompt, /用户还没确认过，只是草稿/);
+  const firstPrompt = buildGatePrompt({ task: unconfirmed, userInput: '我想做乙', mode: 'quick_first_prompt' });
+  assert.match(firstPrompt, /这是“翻译”不是“改写”/);
+  const promptsSource = fs.readFileSync(path.join(PROJECT_ROOT, 'src/prompts.js'), 'utf8');
+  const htmlSource = fs.readFileSync(path.join(PROJECT_ROOT, 'public/index.html'), 'utf8');
+  assert.doesNotMatch(promptsSource, /周报/);
+  assert.doesNotMatch(htmlSource, /周报/);
+
+  const auditSchema = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, 'schemas/audit.schema.json'), 'utf8'));
+  assert.ok(auditSchema.required.includes('needCheck'));
+});
+
+test('2.2：需求换了，“你本来想干嘛”也跟着换', () => {
+  const store = createStore({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'gate-v22b-')) });
+  const task = store.createTask({ initialInput: '旧的话' });
+  const changed = store.confirmAnchor(task.id, { anchor: { realGoal: '新的需求' }, confirmed: true, saveSnapshot: true });
+  assert.equal(changed.draftInput, '新的需求');
+});
+
+test('2.2：卡片固定四行，卡片下方必须摆出差异对照', () => {
+  const prompt = buildAuditPrompt({ task: { anchor: {}, anchorConfirmed: false }, aiReply: 'x', promptSent: 'y' });
+  assert.match(prompt, /youGet「你拿到手的」/);
+  assert.match(prompt, /所有版本必须回答同一个问题/);
+  assert.match(prompt, /comparison：把各版差在哪直接摆出来/);
+  assert.match(prompt, /一个方案一张卡/);
+  assert.match(prompt, /不准把对方的几个方案合成一张/);
+  assert.match(prompt, /软件建议卡/);
+  assert.match(prompt, /不准为了显得积极而硬凑/);
+  assert.match(prompt, /conflicts/);
+  assert.match(prompt, /所有卡片都必须用这同一个例子来讲/);
+  assert.match(prompt, /inExample「在这个例子里就是」/);
+  assert.match(prompt, /productVersions 填 \[\]，不出任何卡/);
+  assert.doesNotMatch(prompt, /跳出当前假设/);
+  assert.doesNotMatch(prompt, /必须明显不同/);
+});
+
+
+test('2.2：多选几个方案时，回复里让对方都做，冲突处先问用户', () => {
+  const prompt = buildReplyCommandPrompt({
+    task: { anchor: { realGoal: '等结果快一点' }, anchorConfirmed: true },
+    audit: { aiReply: 'x', result: {} },
+    chosenVersion: { id: 'ver_ai', badgeLabel: '对方主推', headline: '删掉重复内容' },
+    chosenVersions: [
+      { id: 'ver_ai', badgeLabel: '对方主推', headline: '删掉重复内容' },
+      { id: 'ver_alt_1', badgeLabel: '对方方案 2', headline: '提前写好回复', youGet: '点推荐方向马上出' }
+    ]
+  });
+  assert.match(prompt, /用户同时多选了几个方案/);
+  assert.match(prompt, /提前写好回复（用户拿到手的：点推荐方向马上出）/);
+  assert.match(prompt, /在冲突的地方先问用户/);
+});
+
+test('2.2：分析结果去重——卡片不再写画面描述，保留纠正细节的规则在', () => {
+  const prompt = buildAuditPrompt({ task: { anchor: {}, anchorConfirmed: false }, aiReply: 'x', promptSent: 'y' });
+  assert.match(prompt, /去重：同一件事只写一次/);
+  assert.match(prompt, /用户每一次纠正或改口/);
+  assert.match(prompt, /对方 AI 说法里站不住/);
+  assert.doesNotMatch(prompt, /whatItLooksLike（1 句话/);
+  const schema = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, 'schemas/audit.schema.json'), 'utf8'));
+  const cardProps = Object.keys(schema.properties.productVersions.items.properties);
+  assert.ok(!cardProps.includes('whatItLooksLike') && !cardProps.includes('keyDifference'));
+  assert.ok(cardProps.includes('youGet') && cardProps.includes('cost'));
+});
+
+test('2.2：全文写完就交回结果，不等 Codex 退出', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-early-'));
+  const schemaPath = path.join(dir, 'schema.json');
+  fs.writeFileSync(schemaPath, JSON.stringify({ type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'], additionalProperties: false }));
+  const fake = path.join(dir, 'fake-codex.sh');
+  fs.writeFileSync(fake, [
+    '#!/bin/bash',
+    'cat > /dev/null',
+    'echo \'{"type":"thread.started"}\'',
+    'echo \'{"type":"turn.started"}\'',
+    'echo \'{"type":"item.completed","item":{"type":"agent_message","text":"{\\"ok\\": true}"}}\'',
+    'echo \'{"type":"turn.completed","usage":{"output_tokens":3}}\'',
+    'sleep 3',
+    'exit 0'
+  ].join('\n'));
+  fs.chmodSync(fake, 0o755);
+  const prev = process.env.CODEX_BIN;
+  process.env.CODEX_BIN = fake;
+  try {
+    const { runCodexStructured } = await import('../src/llm/codexRunner.js');
+    const t0 = Date.now();
+    const { data, timing } = await runCodexStructured({ prompt: 'hi', schemaPath, settings: {}, dataDir: dir, timeoutMs: 20000 });
+    const elapsed = Date.now() - t0;
+    assert.deepEqual(data, { ok: true });
+    assert.equal(timing.earlyReturn, true);
+    assert.ok(elapsed < 2900, `应在 Codex 退出前交回，实际 ${elapsed}ms`);
+  } finally {
+    if (prev === undefined) delete process.env.CODEX_BIN; else process.env.CODEX_BIN = prev;
+  }
+});
+
+test('2.2：软件按落地目标审对方方案，可出改进版或新方案卡，没有就不出', () => {
+  const prompt = buildAuditPrompt({ task: { anchor: {}, anchorConfirmed: false }, aiReply: 'x', promptSent: 'y' });
+  assert.match(prompt, /用户需求真正落地/);
+  assert.match(prompt, /软件改进版/);
+  assert.match(prompt, /软件新方案/);
+  assert.match(prompt, /有就出，没有就不出/);
+  const reply = buildReplyCommandPrompt({
+    task: { anchor: { realGoal: 'x' }, anchorConfirmed: true },
+    audit: { aiReply: 'x', result: {} },
+    chosenVersion: { id: 'ver_tool_1', sourceType: 'tool', improvesId: 'ver_ai', badgeLabel: '软件改进版', headline: '交接稿开头先列要问的事' }
+  });
+  assert.match(reply, /本软件对对方某个方案的改进版/);
+});
+
+test('2.2：设置页的模型清单从本机 Codex 缓存读，隐藏的模型不列', async () => {
+  const { listLocalCodexModels } = await import('../src/llm/codexRunner.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-models-'));
+  const p = path.join(dir, 'models_cache.json');
+  fs.writeFileSync(p, JSON.stringify({ models: [
+    { slug: 'b-model', display_name: 'B', visibility: 'list', priority: 2, supported_reasoning_levels: [{ effort: 'low' }], service_tiers: [] },
+    { slug: 'a-model', display_name: 'A', visibility: 'list', priority: 1, supported_reasoning_levels: [{ effort: 'low' }, { effort: 'max' }], service_tiers: [{ id: 'priority', description: '2x speed, increased usage' }] },
+    { slug: 'hidden', display_name: 'H', visibility: 'hide', priority: 0 }
+  ] }));
+  const list = listLocalCodexModels(p);
+  assert.deepEqual(list.map((m) => m.slug), ['a-model', 'b-model']);
+  assert.deepEqual(list[0].efforts, ['low', 'max']);
+  assert.equal(list[0].fastLabel, '约 2 倍速度，更耗额度');
+  assert.deepEqual(listLocalCodexModels(path.join(dir, 'missing.json')), []);
+});
+
+test('2.2：动手前先要对方列出所有方案对比（用什么做、拿到什么、怎么用、优劣）', () => {
+  const first = buildGatePrompt({ task: { anchor: {} }, userInput: '我想整理聊天记录', mode: 'quick_first_prompt' });
+  const audit = buildAuditPrompt({ task: { anchor: {}, anchorConfirmed: false }, aiReply: 'x', promptSent: 'y' });
+  const reply = buildReplyCommandPrompt({ task: { anchor: { realGoal: 'x' }, anchorConfirmed: true }, audit: { aiReply: 'x', result: {} }, customRequirement: '继续' });
+  for (const p of [first, reply]) {
+    assert.match(p, /先列出能做成这件事的所有方案/);
+    assert.match(p, /用什么做（比如 Skill、脚本、网页、现成软件或别的）/);
+    assert.match(p, /好在哪差在哪/);
+    assert.match(p, /等我选定了再开始做/);
+  }
+  assert.match(audit, /对方有没有先给方案对比/);
+});
+
+test('2.2：默认选中的卡不算用户选定，回复不准写“我选定的”', () => {
+  const base = {
+    task: { anchor: { realGoal: 'x' }, anchorConfirmed: true },
+    audit: { aiReply: 'x', result: { oneLineConclusion: '它只展示了这一种用法，还缺并排比较。' } },
+    chosenVersion: { id: 'ver_ai', badgeLabel: '对方主推', headline: '用现成脚本生成交接稿' }
+  };
+  const byDefault = buildReplyCommandPrompt({ ...base, userPickedCard: false });
+  assert.match(byDefault, /工具默认推荐的产品样子（注意：用户没有主动点选/);
+  assert.match(byDefault, /上一步分析对这一轮的结论：它只展示了这一种用法/);
+  const picked = buildReplyCommandPrompt({ ...base, userPickedCard: true });
+  assert.match(picked, /用户最终点选的产品样子（必须以此为准）/);
+});
+
+test('v6：时间线按先后排好，最新的在最后，默认推荐的卡不算用户点选', () => {
+  const task = {
+    createdAt: '2026-12-01T01:00:00Z',
+    draftInput: '我想整理聊天记录',
+    intakeHistory: [],
+    chatMessages: [{ createdAt: '2026-12-01T03:00:00Z', userMessage: '那有第一种方案好了' }],
+    audits: [{
+      createdAt: '2026-12-01T02:00:00Z', aiReply: '有五种做法……',
+      replies: [{ createdAt: '2026-12-01T02:10:00Z', userPickedCard: false, chosenVersions: [{ headline: '固定提示词' }], result: { replyToAi: '先列方案' } }]
+    }]
+  };
+  const tl = buildUserTimeline(task, '2026-12-01T04:00:00Z');
+  const i1 = tl.indexOf('你最早写的需求');
+  const i2 = tl.indexOf('工具默认推荐的方案卡（你没有主动点选）');
+  const i3 = tl.indexOf('你在底部聊天里说：那有第一种方案好了');
+  assert.ok(i1 >= 0 && i2 > i1 && i3 > i2, tl);
+  assert.match(tl, /最后一条是最新的/);
+  assert.doesNotMatch(buildUserTimeline(task, '2026-12-01T02:30:00Z'), /那有第一种方案好了/);
+});
+
+test('v6：程序能从对方工作记录里找出删文件，文字里提到 rm 不算动作', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-scan-'));
+  const log = path.join(dir, 'rollout-test.jsonl');
+  const rows = [
+    { timestamp: '2026-12-01T01:00:00Z', type: 'response_item', payload: { type: 'custom_tool_call', input: "for name in ('交接稿.md',):\n p=d/name\n p.unlink()" } },
+    { timestamp: '2026-12-01T01:01:00Z', type: 'response_item', payload: { type: 'message', content: '我会用 rm -rf 吗？不会' } },
+    { timestamp: '2026-12-01T05:00:00Z', type: 'response_item', payload: { type: 'function_call', arguments: '{"cmd":"mv a.md b.md"}' } }
+  ];
+  fs.writeFileSync(log, rows.map((r) => JSON.stringify(r)).join('\n'));
+  const hits = scanActionsInLog(log, '2026-12-01T02:00:00Z');
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].kind, '删除');
+  assert.equal(hits[0].line, 1);
+  const text = buildActionScanText(`见 ${log} 第 1 行`, '2026-12-01T09:00:00Z');
+  assert.match(text, /找到 2 处删除\/改名\/覆盖类操作/);
+  assert.match(buildActionScanText('没有记录'), /查不了它实际做过什么/);
+});
+
+test('v6：分析带上落地检查和删改扫描，写回复先处理红灯', () => {
+  const audit = buildAuditPrompt({ task: { anchor: {}, anchorConfirmed: false }, aiReply: 'x', promptSent: 'y', actionScanText: '- 第 963 行 删除：p.unlink()' });
+  assert.match(audit, /checklist：落地检查/);
+  assert.match(audit, /R5 默认不能碰的事/);
+  assert.match(audit, /第 963 行 删除/);
+  assert.match(audit, /【时间线/);
+  const reply = buildReplyCommandPrompt({
+    task: { anchor: { realGoal: 'x' }, anchorConfirmed: true },
+    audit: { aiReply: 'x', result: { checklist: { level: '重', levelWhy: '', redLights: [{ id: 'R5', hit: true, what: '删了 4 个文件' }, { id: 'R3', hit: false, what: '' }], gate: { current: 'G3', why: '等验收' }, askUser: '做出来的东西对吗？' } } },
+    customRequirement: '继续'
+  });
+  assert.match(reply, /先处理亮了的红灯/);
+  assert.match(reply, /红灯 R5：删了 4 个文件/);
+  assert.doesNotMatch(reply, /红灯 R3/);
+  assert.match(reply, /不准在回复里替用户回答/);
 });
