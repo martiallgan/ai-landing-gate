@@ -483,19 +483,92 @@ function normalizePreviewVersions(pr) {
 }
 
 /**
+ * v6：需要你拍板的问题——三种固定问题，直接在卡里点选；已经答过的显示你的回答。
+ */
+function renderDecisionAsk(askUser, task, latest) {
+  const ask = askUser && typeof askUser === 'object' ? askUser : (askUser ? { kind: '', question: String(askUser), goalText: '' } : null);
+  if (!ask || !ask.question) return '';
+  const answered = (Array.isArray(task.decisions) ? task.decisions : []).filter((d) => d.auditId === latest.id);
+  if (answered.length > 0) {
+    const d = answered[answered.length - 1];
+    const ans = [d.answer === 'yes' ? '对' : d.answer === 'no' ? '不对' : '', d.note].filter(Boolean).join('，');
+    return `<div class="landing-ask is-answered"><div class="landing-ask-title">你已拍板</div><div>${escapeHtml(ask.question)}</div><div class="decision-answer">你的回答：${escapeHtml(ans)}。点下面的按钮写回复，会按你的回答写。</div></div>`;
+  }
+  let body = '';
+  if (ask.kind === 'confirm_goal') {
+    body = `
+      ${ask.goalText ? `<div class="decision-goal">「${escapeHtml(ask.goalText)}」</div>` : ''}
+      <div class="decision-actions">
+        <button type="button" class="btn btn-primary btn-sm decision-btn" data-kind="confirm_goal" data-answer="yes">对，就是这个</button>
+        <button type="button" class="btn btn-ghost btn-sm decision-btn" data-kind="confirm_goal" data-answer="no">不对，我来改</button>
+      </div>
+      <div class="decision-note-box hidden"><textarea rows="2" placeholder="用你自己的话写：你到底要做成什么"></textarea>
+        <button type="button" class="btn btn-primary btn-sm decision-btn" data-kind="confirm_goal" data-answer="no">就按我写的</button></div>`;
+  } else if (ask.kind === 'accept_result') {
+    body = `
+      <div class="decision-actions">
+        <button type="button" class="btn btn-primary btn-sm decision-btn" data-kind="accept_result" data-answer="yes">对，验收通过</button>
+        <button type="button" class="btn btn-ghost btn-sm decision-btn" data-kind="accept_result" data-answer="no">还不对</button>
+      </div>
+      <div class="decision-note-box hidden"><textarea rows="2" placeholder="哪里不对？写一句就行（选填）"></textarea>
+        <button type="button" class="btn btn-primary btn-sm decision-btn" data-kind="accept_result" data-answer="no">就这样，记下</button></div>`;
+  } else if (ask.kind === 'pick_plan') {
+    body = '<div class="decision-hint">直接点上面的方案卡选（可以多选），再点下面的按钮写回复。</div>';
+  } else {
+    body = '<div class="decision-hint">在页面底部和本工具 AI 的聊天框里回答，写回复时会用上。</div>';
+  }
+  return `<div class="landing-ask"><div class="landing-ask-title">需要你拍板</div><div>${escapeHtml(ask.question)}</div>${body}</div>`;
+}
+
+async function submitDecision(task, latest, { kind, answer, note }) {
+  try {
+    const { task: updated } = await api(`/api/tasks/${encodeURIComponent(task.id)}/audits/${encodeURIComponent(latest.id)}/decision`, {
+      method: 'POST',
+      body: JSON.stringify({ kind, answer, note })
+    });
+    const idx = state.tasks.findIndex((t) => t.id === updated.id);
+    if (idx !== -1) state.tasks[idx] = updated;
+    renderTaskList();
+    renderWorkspace();
+    showToast('已记下你的回答；点“写回复”会按它写，下一轮也不会再问');
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+async function setLevelOverride(task, level) {
+  try {
+    const { task: updated } = await api(`/api/tasks/${encodeURIComponent(task.id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ levelOverride: level })
+    });
+    const idx = state.tasks.findIndex((t) => t.id === updated.id);
+    if (idx !== -1) state.tasks[idx] = updated;
+    if (el('level-override')) el('level-override').value = updated.levelOverride || '';
+    renderWorkspace();
+    showToast(level === '轻' ? '已改成小事：不要求对方列所有方案' : level === '重' ? '已改成大事：先列方案让你选' : '已改回自动判断');
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+/**
  * v6：程序在对方工作记录里查到的删改操作，原样列给用户看（不管检查员怎么判断）。
  */
-function renderActionScanFold(scan) {
+function renderActionScanFold(scan, scanNotes = '') {
   const logs = Array.isArray(scan?.logs) ? scan.logs : [];
   if (logs.length === 0) {
     return '<div class="landing-scan-none">对方回复里没提到它的工作记录，查不了它实际做过什么，只能看它嘴上说的。</div>';
   }
-  const total = logs.reduce((n, l) => n + (Array.isArray(l.hits) ? l.hits.length : 0), 0);
+  const total = logs.reduce((n, l) => n + (Array.isArray(l.hits) ? l.hits.length : 0) + (l.hiddenReal || 0), 0);
+  const tempCount = logs.reduce((n, l) => n + (l.tempCount || 0), 0);
   const items = logs.flatMap((l) => (Array.isArray(l.hits) ? l.hits : []).map((h) => `<li>第 ${h.line} 行 · ${escapeHtml(String(h.time || '').replace('T', ' '))} · ${escapeHtml(h.kind)}：<code>${escapeHtml(String(h.snippet || '').slice(0, 220))}</code></li>`));
   return `
     <details class="landing-scan-fold">
-      <summary>程序在对方工作记录里查到 ${total} 处删除 / 改名 / 覆盖操作（这一轮）${total ? '，点开看原始记录' : ''}</summary>
-      ${total ? `<ul>${items.join('')}</ul>` : '<div>这一轮没有。</div>'}
+      <summary>程序在对方工作记录里查到 ${total} 处删除 / 改名 / 覆盖操作（这一轮）${tempCount ? `，另有 ${tempCount} 处只动了系统临时目录` : ''}，点开看原始记录和逐条判断</summary>
+      ${scanNotes ? `<div class="landing-scan-notes"><strong>判断为“不算”的：</strong>${escapeHtml(scanNotes)}</div>` : ''}
+      ${items.length ? `<ul>${items.join('')}</ul>` : '<div>这一轮没有。</div>'}
+      <div class="landing-scan-limit">注意：程序只能从对方留在本机的工作记录里找删除、改名、撤销和一部分覆盖写法；用脚本直接改写文件内容这类覆盖不一定查得到，对方不留本机记录（比如网页版 ChatGPT）就完全查不了。</div>
     </details>
   `;
 }
@@ -1113,14 +1186,13 @@ function renderLatestAuditResult(task) {
     const fromReply = Array.isArray(lastReply?.chosenVersions)
       ? lastReply.chosenVersions.map((v) => v?.id).filter((id) => versions.some((x) => x.id === id))
       : [];
-    state.selectedVersionIds = fromReply.length > 0
-      ? fromReply
-      : (state.selectedPreviewVersionId ? [state.selectedPreviewVersionId] : []);
+    // v6 修：卡片不默认选中；只恢复你上次主动点过的卡
+    state.selectedVersionIds = fromReply.length > 0 && lastReply?.userPickedCard !== false ? fromReply : [];
   }
   if (!Array.isArray(state.selectedVersionIds)) state.selectedVersionIds = [];
   state.selectedPreviewVersionId = state.selectedVersionIds[0] || null;
 
-  const activeSelectedVer = versions.find((v) => v.id === state.selectedPreviewVersionId) || recommendedVer || null;
+  const activeSelectedVer = versions.find((v) => v.id === state.selectedPreviewVersionId) || null;
   const sideLabelText = activeSelectedVer?.headline
     ? `${activeSelectedVer.badgeLabel || '首推版本'}：${activeSelectedVer.headline}`
     : latest.chosenVersion?.headline
@@ -1132,8 +1204,8 @@ function renderLatestAuditResult(task) {
           : latest.chosenSide === 'alternative'
             ? '其他备选方案做出来的样子'
             : '';
-  const sideBadge = sideLabelText
-    ? `<span class="chosen-side-pill" id="audit-chosen-pill">当前定调：「${escapeHtml(sideLabelText)}」</span>`
+  const sideBadge = versions.length > 0
+    ? `<span class="chosen-side-pill" id="audit-chosen-pill">${sideLabelText ? `你选了：「${escapeHtml(sideLabelText)}」` : '你还没点选方案卡'}</span>`
     : '';
 
   // 1. 现阶段情况说明置顶
@@ -1151,18 +1223,20 @@ function renderLatestAuditResult(task) {
     const RED_NAMES = { R1: '没等你选就动手', R2: '加了你没说过的东西', R3: '说了没依据的话', R4: '原地打转', R5: '碰了不能碰的事（删文件等）' };
     const GATE_NAMES = { G1: '第 1 步：要做什么还没完全定', G2: '第 2 步：怎么做还没选定', G3: '第 3 步：等你验收做出来的东西', '都过了': '三步都过了' };
     const reds = (Array.isArray(ck.redLights) ? ck.redLights : []).filter((x) => x && x.hit);
+    const effLevel = ['轻', '重'].includes(task.levelOverride) ? task.levelOverride : ck.level;
     parts.push(`
       <div class="landing-check-card">
         <div class="landing-check-head">
           <span class="landing-check-title">落地检查</span>
-          <span class="landing-level">${escapeHtml(ck.level === '轻' ? '小事' : '大事')}${ck.levelWhy ? `：${escapeHtml(ck.levelWhy)}` : ''}</span>
+          <span class="landing-level">${escapeHtml(effLevel === '轻' ? '小事' : '大事')}${task.levelOverride ? '（你指定的）' : (ck.levelWhy ? `：${escapeHtml(ck.levelWhy)}` : '')}</span>
+          <button type="button" class="btn btn-ghost btn-sm landing-level-switch" data-level="${effLevel === '轻' ? '重' : '轻'}">改成${effLevel === '轻' ? '大事' : '小事'}</button>
         </div>
         ${reds.length > 0
           ? `<ul class="landing-red-list">${reds.map((x) => `<li><span class="landing-red-dot">●</span><strong>${escapeHtml(RED_NAMES[x.id] || x.id)}</strong>：${escapeHtml(x.what || '')}</li>`).join('')}</ul>`
           : '<div class="landing-green">没发现对方越界、乱加、空口说白话或原地打转。</div>'}
         ${ck.gate ? `<div class="landing-gate"><strong>${escapeHtml(GATE_NAMES[ck.gate.current] || ck.gate.current)}</strong>${ck.gate.why ? `：${escapeHtml(ck.gate.why)}` : ''}</div>` : ''}
-        ${renderActionScanFold(latest.actionScan)}
-        ${ck.askUser ? `<div class="landing-ask"><div class="landing-ask-title">需要你拍板</div><div>${escapeHtml(ck.askUser)}</div><div class="landing-ask-hint">直接在页面底部和本工具 AI 的聊天框里回答就行，下一轮检查会以你最新说的为准。</div></div>` : ''}
+        ${renderActionScanFold(latest.actionScan, ck.scanNotes || '')}
+        ${renderDecisionAsk(ck.askUser, task, latest)}
       </div>
     `);
   }
@@ -1388,7 +1462,7 @@ function renderLatestAuditResult(task) {
       if (tag) tag.textContent = on ? '✓ 已选' : '点选（可多选）';
     });
     const picked = versions.filter((v) => ids.includes(v.id));
-    const isSwitched = !(picked.length === 1 && recommendedVer && picked[0].id === recommendedVer.id) && picked.length > 0;
+    const isSwitched = picked.length > 0;
     const hintEl = el('version-switch-hint');
     if (hintEl) {
       if (isSwitched) {
@@ -1418,22 +1492,20 @@ function renderLatestAuditResult(task) {
       const dirChanged = Boolean(state.selectedDecisionId && topOption && state.selectedDecisionId !== topOption.id);
       // 2.2 修：这一轮没有卡片时（只有回复方向），按钮按方向来，不要求选卡片
       const noCards = versions.length === 0;
-      genBtn.disabled = !noCards && picked.length === 0;
+      genBtn.disabled = false;
       genBtn.textContent = noCards
         ? (dirChanged ? '按我选的方向，写一条发给对方 AI 的话' : '按首推方向，写一条发给对方 AI 的话')
         : picked.length === 0
-        ? '先在上面选至少一张卡'
+        ? '没点卡：先追问题，写一条发给对方 AI 的话'
         : hit.length > 0
         ? `有冲突，仍按我选的 ${picked.length} 个方案写`
         : picked.length > 1
           ? `按我选的 ${picked.length} 个方案，写一条发给对方 AI 的话`
-          : (isSwitched || dirChanged)
-            ? '按我的选择，写一条发给对方 AI 的话'
-            : '按首推方向，写一条发给对方 AI 的话';
+          : '按我选的这张卡，写一条发给对方 AI 的话';
     }
     const pillEl = el('audit-chosen-pill');
-    if (pillEl && picked.length > 0) {
-      pillEl.textContent = `当前定调：「${picked.map((v) => v.headline).join(' + ')}」`;
+    if (pillEl) {
+      pillEl.textContent = picked.length > 0 ? `你选了：「${picked.map((v) => v.headline).join(' + ')}」` : '你还没点选方案卡';
     }
   };
   area.querySelectorAll('.product-picture-card').forEach((card) => {
@@ -1522,6 +1594,25 @@ function renderLatestAuditResult(task) {
   if (genReplyBtn) {
     genReplyBtn.addEventListener('click', () => handleGenerateCommandReply(latest));
   }
+
+  // v6：拍板卡直接回答
+  area.querySelectorAll('.decision-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const kind = btn.dataset.kind;
+      const answer = btn.dataset.answer;
+      const box = area.querySelector('.decision-note-box');
+      if (answer === 'no' && box && box.classList.contains('hidden')) {
+        box.classList.remove('hidden');
+        box.querySelector('textarea')?.focus();
+        return;
+      }
+      const note = box ? (box.querySelector('textarea')?.value || '').trim() : '';
+      await submitDecision(task, latest, { kind, answer, note });
+    });
+  });
+  area.querySelectorAll('.landing-level-switch').forEach((btn) => {
+    btn.addEventListener('click', () => setLevelOverride(task, btn.dataset.level));
+  });
 
   area.querySelectorAll('.direction-option').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -1754,6 +1845,7 @@ function selectTask(taskId) {
   if (el('verify-artifact-input')) el('verify-artifact-input').value = '';
   renderVerifyImagePreviews();
   el('audit-prompt-sent').value = task?.currentPrompt || '';
+  if (el('level-override')) el('level-override').value = task?.levelOverride || '';
   renderTaskList();
   renderWorkspace();
 }
@@ -2002,20 +2094,12 @@ async function handleGenerateCommandReply(audit) {
   );
   const chosenIds = state.selectedVersionsAuditId === audit.id && Array.isArray(state.selectedVersionIds)
     ? state.selectedVersionIds
-    : (state.selectedPreviewVersionId ? [state.selectedPreviewVersionId] : []);
+    : [];
   const chosenVersions = chosenIds.map((id) => versions.find((v) => v.id === id)).filter(Boolean);
   const chosenVersion = chosenVersions[0] || null;
   const effectiveOptions = versions.length > 0 ? [] : selectedOptions;
-  // 2.2：只有用户主动改过选择才算“用户选定”；默认选中的工具首推不算
-  const recId = audit.result?.recommendedVersionId || '';
-  const userPickedCard = !(chosenVersions.length === 1 && chosenVersions[0].id === recId);
-  if (versions.length > 0 && chosenVersions.length === 0) {
-    if (errBox) {
-      errBox.textContent = '先在上面选至少一张卡。';
-      errBox.classList.remove('hidden');
-    }
-    return;
-  }
+  // v6 修：卡片不默认选中，你点了哪张才算你选的；一张都没点也能写回复（先追问题）
+  const userPickedCard = chosenVersions.length > 0;
 
   state.replyBusy = true;
   const btn = el('btn-generate-reply');
@@ -2268,6 +2352,10 @@ function bindEvents() {
 
   el('btn-edit-anchor').addEventListener('click', openAnchorEdit);
   el('btn-revert-anchor')?.addEventListener('click', handleRevertAnchor);
+  el('level-override')?.addEventListener('change', (e) => {
+    const task = getActiveTask();
+    if (task) setLevelOverride(task, e.target.value);
+  });
   el('setting-model')?.addEventListener('change', () => refreshModelDependentSettings());
   el('audit-prompt-sent')?.addEventListener('input', () => {
     const box = el('prompt-sent-check');
@@ -2297,19 +2385,25 @@ function bindEvents() {
   el('btn-run-audit').addEventListener('click', handleRunAudit);
   el('btn-send-chat').addEventListener('click', handleSendChat);
   el('btn-clear-chat').addEventListener('click', handleClearChat);
-  el('chat-input').addEventListener('keydown', (e) => {
-    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+  el('audit-reply-input')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+      e.preventDefault();
+      handleRunAudit();
+    }
+  });
+  el('chat-input')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
       e.preventDefault();
       handleSendChat();
     }
   });
 
-  el('btn-pick-verify-images').addEventListener('click', () => el('verify-image-input').click());
-  el('verify-image-input').addEventListener('change', (e) => {
+  el('btn-pick-verify-images')?.addEventListener('click', () => el('verify-image-input')?.click());
+  el('verify-image-input')?.addEventListener('change', (e) => {
     addVerifyImageFiles(e.target.files);
     e.target.value = '';
   });
-  el('verify-artifact-input').addEventListener('paste', (e) => {
+  el('verify-artifact-input')?.addEventListener('paste', (e) => {
     const items = Array.from(e.clipboardData?.items || []);
     const imgFiles = items
       .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
@@ -2319,7 +2413,7 @@ function bindEvents() {
       addVerifyImageFiles(imgFiles);
     }
   });
-  el('btn-run-verify').addEventListener('click', handleRunVerify);
+  el('btn-run-verify')?.addEventListener('click', handleRunVerify);
 
   el('ai-source-chips').querySelectorAll('.chip').forEach((chip) => {
     chip.addEventListener('click', () => {

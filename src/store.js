@@ -106,7 +106,7 @@ function appendAnchorHistory(current, next, source, at) {
   return history.slice(-ANCHOR_HISTORY_LIMIT);
 }
 
-export const ANCHOR_CHANGE_SOURCES = ['你手动改的', '你确认就是这个', '你采纳了工具的建议', '你确认原来的没变', '退回到旧版'];
+export const ANCHOR_CHANGE_SOURCES = ['你手动改的', '你确认就是这个', '你采纳了工具的建议', '你确认原来的没变', '退回到旧版', '你在拍板卡里确认'];
 
 function deriveStatusFromGate(decision) {
   if (decision === 'ready') return 'ready_to_send';
@@ -243,6 +243,9 @@ export function createStore({ dataDir, codexDefaults = {} }) {
     }
     if (typeof patch.draftInput === 'string') {
       next.draftInput = patch.draftInput;
+    }
+    if (['', '轻', '重'].includes(patch.levelOverride)) {
+      next.levelOverride = patch.levelOverride;
     }
 
     tasks[index] = next;
@@ -599,6 +602,33 @@ export function createStore({ dataDir, codexDefaults = {} }) {
   /**
    * 为指定任务追加一轮「直接跟本工具 AI 对话」记录。
    */
+  /**
+   * v6：记下用户在拍板卡里的回答（确认要做什么 / 选方案 / 验收），写进任务，下一轮检查和这一轮写回复都会用上。
+   */
+  function appendDecision(id, { auditId, kind, question, answer, note = '' }) {
+    const tasks = loadTasks();
+    const index = tasks.findIndex((item) => item.id === id);
+    if (index === -1) return null;
+    const current = tasks[index];
+    const decision = {
+      id: crypto.randomUUID(),
+      at: nowIso(),
+      auditId: auditId || '',
+      kind: kind || '',
+      question: question || '',
+      answer: answer || '',
+      note: typeof note === 'string' ? note.trim() : ''
+    };
+    const next = {
+      ...current,
+      decisions: [...(Array.isArray(current.decisions) ? current.decisions : []), decision],
+      updatedAt: decision.at
+    };
+    tasks[index] = next;
+    saveTasks(tasks);
+    return { task: next, decision };
+  }
+
   function appendChatTurn(id, { userMessage, assistantReply, filesRead = [], durationMs }) {
     const tasks = loadTasks();
     const index = tasks.findIndex((item) => item.id === id);
@@ -750,6 +780,7 @@ export function createStore({ dataDir, codexDefaults = {} }) {
     appendAuditRound,
     appendAuditReply,
     appendChatTurn,
+    appendDecision,
     clearChatHistory,
     appendVerification,
     appendVerificationReply

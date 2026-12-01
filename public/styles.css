@@ -2199,3 +2199,94 @@ textarea:focus, input:focus, select:focus {
   font-size: 12.5px;
   color: var(--text-sub);
 }
+
+/* v6：拍板卡与轻重开关 */
+.level-override-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text-sub);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.level-override-label select {
+  font: inherit;
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text-main);
+}
+
+.landing-level-switch {
+  margin-left: auto;
+}
+
+.decision-goal {
+  margin-top: 6px;
+  font-weight: 600;
+  color: #183570;
+}
+
+.decision-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.decision-note-box {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-start;
+}
+
+.decision-note-box textarea {
+  width: 100%;
+  font: inherit;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+}
+
+.decision-hint,
+.decision-answer {
+  margin-top: 6px;
+  font-size: 12.5px;
+  color: var(--text-sub);
+}
+
+.landing-ask.is-answered {
+  background: var(--ok-bg);
+  border-color: #b8dfc6;
+}
+
+.landing-scan-notes,
+.landing-scan-limit {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-sub);
+  overflow-wrap: anywhere;
+}
+
+#audit-reply-input {
+  border: 2px solid #5f8f77;
+  background: #fcfefb;
+  box-shadow: 0 0 0 3px rgba(47, 107, 79, 0.08);
+  min-height: 148px;
+  padding: 12px 14px;
+  font-size: 14px;
+  line-height: 1.6;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+}
+
+#audit-reply-input:focus {
+  border-color: var(--primary);
+  background: #ffffff;
+  box-shadow: 0 0 0 4px rgba(47, 107, 79, 0.18);
+  outline: none;
+}

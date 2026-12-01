@@ -14,7 +14,7 @@ import {
   buildVerifyReplyPrompt
 } from '../src/prompts.js';
 import { buildCodexExecArgs } from '../src/llm/codexRunner.js';
-import { scanActionsInLog, buildActionScanText } from '../src/actionScan.js';
+import { scanActionsInLog, buildActionScanText, isSystemTempOnly, pickHits } from '../src/actionScan.js';
 import { buildUserTimeline } from '../src/prompts.js';
 import { createApp } from '../src/server.js';
 import {
@@ -452,7 +452,7 @@ test('prompts 在未确认前分两步（先出猜测选项，再提出需求）
   assert.match(chatPrompt, /讲短故事线/);
   assert.match(chatPrompt, /各版本产品样子对比/);
   assert.match(chatPrompt, /每条纠偏都留依据/);
-  assert.match(chatPrompt, /用户选了：按你需要 — 你的版/);
+  assert.match(chatPrompt, /用户还没选方案（工具推荐的是：按你需要 — 你的版，这不等于用户选了）/);
   assert.match(chatPrompt, /先看 T75/);
   assert.match(chatPrompt, /接下来怎么改/);
 
@@ -1353,4 +1353,116 @@ test('v6：分析带上落地检查和删改扫描，写回复先处理红灯', 
   assert.match(reply, /红灯 R5：删了 4 个文件/);
   assert.doesNotMatch(reply, /红灯 R3/);
   assert.match(reply, /不准在回复里替用户回答/);
+});
+
+test('v6 修：草稿不当成用户发出的话，拍板回答进时间线', () => {
+  const task = {
+    createdAt: '2026-12-01T01:00:00Z', draftInput: '整理聊天记录', intakeHistory: [], chatMessages: [],
+    audits: [{ createdAt: '2026-12-01T02:00:00Z', aiReply: 'x', replies: [{ createdAt: '2026-12-01T02:05:00Z', result: { replyToAi: '请按方案一做' } }] }],
+    decisions: [{ at: '2026-12-01T02:10:00Z', auditId: 'a1', kind: 'accept_result', question: '做出来的东西对吗？', answer: 'no', note: '第二段漏了' }]
+  };
+  const tl = buildUserTimeline(task, '2026-12-01T03:00:00Z');
+  assert.match(tl, /工具起草的回复（草稿，不等于你已原样发出）：请按方案一做/);
+  assert.doesNotMatch(tl, /工具替你写好、发给对方的话/);
+  assert.match(tl, /你在拍板卡里回答（验收做出来的东西）：问：做出来的东西对吗？ 答：不对，第二段漏了/);
+});
+
+test('v6 修：写回复用上拍板回答、分析后的聊天和用户指定的轻重；没点卡不回头要方案', () => {
+  const audit = {
+    id: 'a1', createdAt: '2026-12-01T02:00:00Z', aiReply: 'x',
+    result: { checklist: { level: '重', levelWhy: '', redLights: [], gate: { current: 'G3', why: '' }, askUser: { kind: 'accept_result', question: '做出来的东西对吗？', goalText: '' }, scanNotes: '' } }
+  };
+  const task = {
+    anchor: { realGoal: 'x' }, anchorConfirmed: true, levelOverride: '轻',
+    decisions: [{ auditId: 'a1', kind: 'accept_result', question: '做出来的东西对吗？', answer: 'yes', note: '' }],
+    chatMessages: [{ createdAt: '2026-12-01T01:00:00Z', userMessage: '旧话' }, { createdAt: '2026-12-01T02:30:00Z', userMessage: '另外标题改短一点' }]
+  };
+  const reply = buildReplyCommandPrompt({ task, audit, customRequirement: '' });
+  assert.match(reply, /用户刚在拍板卡里回答了（必须照这个写/);
+  assert.match(reply, /答：对/);
+  assert.doesNotMatch(reply, /用户还没回答，不准在回复里替用户回答/);
+  assert.match(reply, /另外标题改短一点/);
+  assert.doesNotMatch(reply, /· 旧话/);
+  assert.match(reply, /小事（不要求对方列所有方案/);
+  assert.match(reply, /方案以时间线里用户以前已经选定的为准，不准回头让对方重新列方案/);
+  const auditPrompt = buildAuditPrompt({ task: { anchor: {} }, aiReply: 'x', promptSent: 'y', levelOverride: '轻' });
+  assert.match(auditPrompt, /【用户指定轻重】这件事是小事/);
+  assert.match(auditPrompt, /只对大事；小事跳过这一条/);
+});
+
+test('v6 修：只把系统临时目录当临时文件，tmp-ai 不算；只显示最新的记录', () => {
+  assert.equal(isSystemTempOnly("p=Path('/tmp/abc.py'); p.unlink()"), true);
+  assert.equal(isSystemTempOnly("p=Path('/Users/ma/aa/tmp-ai/交接稿.md'); p.unlink()"), false);
+  assert.equal(isSystemTempOnly("with tempfile.NamedTemporaryFile(delete=False) as f: os.remove(f.name)"), true);
+  const hits = Array.from({ length: 20 }, (_, i) => ({ line: i + 1, systemTemp: false })).concat([{ line: 99, systemTemp: true }]);
+  const picked = pickHits(hits);
+  assert.equal(picked.shown.length, 15);
+  assert.equal(picked.shown[0].line, 6);
+  assert.equal(picked.shown[14].line, 20);
+  assert.equal(picked.hiddenReal, 5);
+  assert.equal(picked.tempCount, 1);
+});
+
+test('v6 修：重贴同一条回复照样查到删改；拍板卡答“对”会锁定顶部需求', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-v6fix-'));
+  const log = path.join(tmpDir, 'rollout-x.jsonl');
+  fs.writeFileSync(log, JSON.stringify({ timestamp: '2026-12-01T01:30:00Z', type: 'response_item', payload: { type: 'custom_tool_call', input: "p=Path('/Users/ma/aa/tmp-ai/稿.md'); p.unlink()" } }));
+  const result = {
+    taskTitle: 't', productVersions: [], recommendedVersionId: '', unconfirmedPremiseNote: '', verdict: 'mixed', verdictLabel: 'x', oneLineConclusion: 'x',
+    recommendedOptionId: 'opt_1', decisionOptions: [], keyIssues: [], suggestionBreakdowns: [], userBlindSpotNote: '',
+    needCheck: { suspectNeedChanged: false, whatYouSeemToWantNow: '', whyIThinkSo: '', addedNotFromUser: [] },
+    comparison: { oneLine: '', sameQuestion: true, mixedNote: '', exampleSetup: '', perVersion: [], combineNote: '', conflicts: [], toolSuggestionNote: '' },
+    checklist: { level: '重', levelWhy: '', redLights: [], gate: { current: 'G1', why: '' }, askUser: { kind: 'confirm_goal', question: '你要的是这个吗？', goalText: '把聊天记录整理成交接稿' }, scanNotes: '' }
+  };
+  const app = createApp({ dataDir: tmpDir, runner: async () => ({ data: JSON.parse(JSON.stringify(result)), durationMs: 1 }), healthCheck: async () => ({ ok: true }) });
+  let server;
+  await new Promise((resolve) => { server = app.listen(0, '127.0.0.1', resolve); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const { task } = await (await fetch(`${base}/api/tasks`, { method: 'POST', body: JSON.stringify({ title: 't' }) })).json();
+    const body = JSON.stringify({ aiReply: `见 ${log}`, promptSent: '', aiSource: 'Codex' });
+    const first = await (await fetch(`${base}/api/tasks/${task.id}/audit`, { method: 'POST', body })).json();
+    const second = await (await fetch(`${base}/api/tasks/${task.id}/audit`, { method: 'POST', body })).json();
+    assert.equal(first.audit.actionScan.logs[0].hits.length, 1);
+    assert.equal(second.audit.actionScan.logs[0].hits.length, 1, '重贴同一条回复不应变成 0 条');
+    const dec = await (await fetch(`${base}/api/tasks/${task.id}/audits/${second.audit.id}/decision`, { method: 'POST', body: JSON.stringify({ kind: 'confirm_goal', answer: 'yes' }) })).json();
+    assert.equal(dec.task.anchor.realGoal, '把聊天记录整理成交接稿');
+    assert.equal(dec.task.anchorConfirmed, true);
+    assert.equal(dec.task.decisions.length, 1);
+  } finally {
+    server.close();
+  }
+});
+
+test('v6 修：有落地检查时，不点卡也能写回复', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-v6nocard-'));
+  const auditResult = {
+    taskTitle: 't', productVersions: [{ id: 'ver_ai', sourceType: 'ai', badgeLabel: '对方主推', headline: 'h', improvesId: '', youGet: 'a', solvesWhich: 'b', youDo: 'c', cost: 'd' }],
+    recommendedVersionId: 'ver_ai', unconfirmedPremiseNote: '', verdict: 'mixed', verdictLabel: 'x', oneLineConclusion: 'x',
+    recommendedOptionId: 'opt_1', decisionOptions: [], keyIssues: [], suggestionBreakdowns: [], userBlindSpotNote: '',
+    needCheck: { suspectNeedChanged: false, whatYouSeemToWantNow: '', whyIThinkSo: '', addedNotFromUser: [] },
+    comparison: { oneLine: '', sameQuestion: true, mixedNote: '', exampleSetup: '', perVersion: [], combineNote: '', conflicts: [], toolSuggestionNote: '' },
+    checklist: { level: '重', levelWhy: '', redLights: [{ id: 'R5', hit: true, what: '删了文件' }], gate: { current: 'G2', why: '' }, askUser: { kind: 'pick_plan', question: '选哪个方案？', goalText: '' }, scanNotes: '' }
+  };
+  let lastPrompt = '';
+  const runner = async ({ kind, prompt }) => {
+    if (kind === 'reply') { lastPrompt = prompt; return { data: { commandStrategy: 's', replyToAi: '先说清删了什么', whyThisWorks: [], whatToCheckNext: [] }, durationMs: 1 }; }
+    return { data: JSON.parse(JSON.stringify(auditResult)), durationMs: 1 };
+  };
+  const app = createApp({ dataDir: tmpDir, runner, healthCheck: async () => ({ ok: true }) });
+  let server;
+  await new Promise((resolve) => { server = app.listen(0, '127.0.0.1', resolve); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const { task } = await (await fetch(`${base}/api/tasks`, { method: 'POST', body: JSON.stringify({ title: 't' }) })).json();
+    const { audit } = await (await fetch(`${base}/api/tasks/${task.id}/audit`, { method: 'POST', body: JSON.stringify({ aiReply: 'x', aiSource: 'Codex' }) })).json();
+    const res = await fetch(`${base}/api/tasks/${task.id}/audits/${audit.id}/reply`, { method: 'POST', body: JSON.stringify({ selectedOptions: [], chosenVersion: null, chosenVersions: [], userPickedCard: false, customRequirement: '' }) });
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    assert.equal(data.reply.userPickedCard, false);
+    assert.match(lastPrompt, /红灯 R5：删了文件/);
+    assert.match(lastPrompt, /一张卡都没点：先追亮了的红灯/);
+  } finally {
+    server.close();
+  }
 });

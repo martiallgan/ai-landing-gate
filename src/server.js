@@ -485,7 +485,12 @@ export function createApp({
       // 只查这一轮：从用户上一次贴回复之后，到这次贴回复为止
       const untilIso = new Date(requestReceivedAt).toISOString();
       const prevAudits = Array.isArray(task.audits) ? task.audits : [];
-      const sinceIso = prevAudits.length > 0 ? String(prevAudits[prevAudits.length - 1].createdAt || '') : '';
+      // 重贴同一条回复重新分析时，不拿上一次分析时间卡掉自己：起点取“上一次贴的回复跟这次不一样”的那一轮
+      const prevDifferent = [...prevAudits].reverse().find((a) => String(a.aiReply || '').trim() !== String(aiReply || '').trim());
+      const sameAsBefore = prevAudits.find((a) => String(a.aiReply || '').trim() === String(aiReply || '').trim());
+      const sinceIso = sameAsBefore
+        ? String(sameAsBefore.actionScan?.sinceIso ?? (prevAudits[prevAudits.indexOf(sameAsBefore) - 1]?.createdAt || ''))
+        : prevDifferent ? String(prevDifferent.createdAt || '') : '';
       const actionScanText = buildActionScanText(aiReply, untilIso, sinceIso);
       const actionScan = scanActionsForReply(aiReply, untilIso, sinceIso);
       const prompt = buildAuditPrompt({
@@ -500,6 +505,7 @@ export function createApp({
         fileContext,
         actionScanText,
         untilIso,
+        levelOverride: ['轻', '重'].includes(task.levelOverride) ? task.levelOverride : '',
         settings
       });
 
@@ -526,6 +532,46 @@ export function createApp({
       });
 
       sendJson(res, 200, saved);
+      return;
+    }
+
+    // v6：拍板卡里的回答
+    const decisionMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/audits\/([^/]+)\/decision$/);
+    if (method === 'POST' && decisionMatch) {
+      const taskId = decodeURIComponent(decisionMatch[1]);
+      const auditId = decodeURIComponent(decisionMatch[2]);
+      const task = activeStore.getTask(taskId);
+      if (!task) throw new HttpError(404, '找不到这条任务，请刷新或新建');
+      const audit = (task.audits || []).find((a) => a.id === auditId);
+      if (!audit) throw new HttpError(404, '找不到对应的分析记录');
+      const body = await readJsonBody(req);
+      const kind = ['confirm_goal', 'pick_plan', 'accept_result'].includes(body.kind) ? body.kind : '';
+      const answer = ['yes', 'no'].includes(body.answer) ? body.answer : '';
+      const note = typeof body.note === 'string' ? body.note.trim() : '';
+      if (!kind || (!answer && !note)) throw new HttpError(400, '请先点一个选项或写一句');
+      const question = String(audit.result?.checklist?.askUser?.question || '');
+      activeStore.appendDecision(taskId, { auditId, kind, question, answer, note });
+      // 答“对，就是这个”时，同时锁定顶部需求
+      if (kind === 'confirm_goal' && answer === 'yes') {
+        const goalText = String(audit.result?.checklist?.askUser?.goalText || '').trim();
+        const latestTask = activeStore.getTask(taskId);
+        activeStore.confirmAnchor(taskId, {
+          anchor: { ...(latestTask.anchor || {}), realGoal: goalText || latestTask.anchor?.realGoal || '' },
+          confirmed: true,
+          saveSnapshot: true,
+          source: '你在拍板卡里确认'
+        });
+      }
+      if (kind === 'confirm_goal' && answer === 'no' && note) {
+        const latestTask = activeStore.getTask(taskId);
+        activeStore.confirmAnchor(taskId, {
+          anchor: { ...(latestTask.anchor || {}), realGoal: note },
+          confirmed: true,
+          saveSnapshot: true,
+          source: '你在拍板卡里确认'
+        });
+      }
+      sendJson(res, 200, { task: activeStore.getTask(taskId) });
       return;
     }
 
@@ -561,7 +607,9 @@ export function createApp({
         throw new HttpError(400, '更新后的「想做成什么」不能为空');
       }
 
-      if (selectedOptions.length === 0 && !chosenVersion && !customRequirement && !rawUpdatedAnchor) {
+      // v6 修：有落地检查时，一张卡都不点也能写回复（先追问题、按已选定的方案）
+      const hasChecklist = Boolean(audit.result?.checklist && typeof audit.result.checklist === 'object');
+      if (!hasChecklist && selectedOptions.length === 0 && !chosenVersion && !customRequirement && !rawUpdatedAnchor) {
         throw new HttpError(400, '请先确认首推方向或写一句补充要求');
       }
 

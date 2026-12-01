@@ -353,6 +353,32 @@
           "additionalProperties": false
         },
         "askUser": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "",
+                "confirm_goal",
+                "pick_plan",
+                "accept_result"
+              ]
+            },
+            "question": {
+              "type": "string"
+            },
+            "goalText": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "question",
+            "goalText"
+          ],
+          "additionalProperties": false
+        },
+        "scanNotes": {
           "type": "string"
         }
       },
@@ -361,7 +387,8 @@
         "levelWhy",
         "redLights",
         "gate",
-        "askUser"
+        "askUser",
+        "scanNotes"
       ],
       "additionalProperties": false
     }

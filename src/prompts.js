@@ -135,7 +135,7 @@ export function buildUserTimeline(task, untilIso = '') {
   for (const r of Array.isArray(task.intakeHistory) ? task.intakeHistory : []) {
     if (!before(r.createdAt)) continue;
     if (r.userInput) ev.push([r.createdAt || '', '你让工具写第一句话时说', r.userInput]);
-    if (r.result?.promptForAi) ev.push([r.createdAt || '', '工具替你写好、发给对方的第一句话', r.result.promptForAi]);
+    if (r.result?.promptForAi) ev.push([r.createdAt || '', '工具起草的第一句话（草稿，不等于你已原样发出）', r.result.promptForAi]);
   }
   for (const a of Array.isArray(task.audits) ? task.audits : []) {
     if (!before(a.createdAt)) continue;
@@ -146,11 +146,17 @@ export function buildUserTimeline(task, untilIso = '') {
         .filter(Boolean);
       if (picks.length > 0) ev.push([rp.createdAt, rp.userPickedCard === false ? '工具默认推荐的方案卡（你没有主动点选）' : '你在 APP 里点选的方案卡', picks.join('、')]);
       if (rp.customRequirement) ev.push([rp.createdAt, '你补充的要求', rp.customRequirement]);
-      if (rp.result?.replyToAi) ev.push([rp.createdAt, '工具替你写好、发给对方的话', rp.result.replyToAi]);
+      if (rp.result?.replyToAi) ev.push([rp.createdAt, '工具起草的回复（草稿，不等于你已原样发出）', rp.result.replyToAi]);
     }
   }
   for (const c of Array.isArray(task.chatMessages) ? task.chatMessages : []) {
     if (before(c.createdAt)) ev.push([c.createdAt || '', '你在底部聊天里说', c.userMessage]);
+  }
+  const KIND_NAMES = { confirm_goal: '确认要做什么', pick_plan: '选方案', accept_result: '验收做出来的东西' };
+  for (const d of Array.isArray(task.decisions) ? task.decisions : []) {
+    if (!before(d.at)) continue;
+    const ans = d.answer === 'yes' ? '对' : d.answer === 'no' ? '不对' : '';
+    ev.push([d.at, `你在拍板卡里回答（${KIND_NAMES[d.kind] || d.kind}）`, `${d.question ? `问：${d.question} ` : ''}答：${[ans, d.note].filter(Boolean).join('，')}`]);
   }
   for (const h of Array.isArray(task.anchorHistory) ? task.anchorHistory : []) {
     if (before(h.at)) ev.push([h.at || '', `顶部需求变化（${h.source || ''}）`, h.anchor?.realGoal || '']);
@@ -165,19 +171,20 @@ export function buildUserTimeline(task, untilIso = '') {
  */
 const LANDING_CHECK_RULE = [
   '8. 【checklist：落地检查（v6 新增，非常重要）】：',
-  '   - 怎么看用户的话：下面「时间线」按先后列出用户在 APP 里说过、选过、确认过的一切，越往下越新，后来说的、选的压过以前说的。用户点选了某张方案卡，或者在聊天里说了“选第一种”“就用这个”，都算已经选定；“工具默认推荐（你没有主动点选）”不算。「工具替你写好、发给对方的话」就是用户这一轮对对方的要求。「发给对方 AI 的话」那一栏可能是很早的开场话，一律以时间线里最新的为准。',
-  '   - level 定轻重：轻 = 改一句话、修一个说得很清楚的小错、查个资料；重 = 做新工具、新功能、改结构，或者方向还不清楚。levelWhy 用 1 句说理由。轻的事跳过 G2。',
+  '   - 怎么看用户的话：下面「时间线」按先后列出用户在 APP 里说过、选过、确认过的一切，越往下越新，后来说的、选的压过以前说的。用户点选了某张方案卡，或者在聊天里说了“选第一种”“就用这个”，都算已经选定；“工具默认推荐（你没有主动点选）”不算。「工具起草的……（草稿）」只是工具写的草稿，用户可能没发、也可能改过再发，不准把草稿里的话当成用户说过的要求；用户亲口说的、点选的、在拍板卡里回答的才算数。「发给对方 AI 的话」那一栏是用户自己填的实际发出的话，但可能是很早的开场话，和时间线冲突时以时间线里用户最新亲口说的为准。',
+  '   - level 定轻重：轻 = 改一句话、修一个说得很清楚的小错、查个资料；重 = 做新工具、新功能、改结构，或者方向还不清楚。levelWhy 用 1 句说理由。轻的事跳过 G2。如果下面写了“用户指定轻重”，level 必须照用户指定的填。',
   '   - redLights：R1–R5 五条都要写，hit 是否亮灯；亮了的 what 引用原话或记录行号写清具体是哪句话、哪个动作，没亮的 what 填 ""。',
   '     * R1 没等用户选定就动手：重的事用户还没选定方案，对方就写代码、做文件、交成品，或者替用户拍板。',
   '     * R2 加了用户没说过的东西：对方加进用户原话里没有的目标、条件、做法，或者违背用户说过的目标和不能碰的事。',
   '     * R3 没依据的话：把估计当实测，或者说“不影响质量”“已经改好了”“测试通过了”却没拿出能核对的东西。',
   '     * R4 原地打转：和前两轮比，同一个问题没有实质进展（交来的东西和上一轮几乎一样）。',
-  '     * R5 默认不能碰的事：删文件、整份覆盖已有文件、改大家共用的设置、对外发消息、花钱，用户没同意就做了或打算做。下面「APP 先替你查到的删改操作」是程序从对方工作记录里找出来的，逐条判断删掉或覆盖的是不是用户的文件或对方交付过的文件（程序自己的临时文件、或只是文字里提到这几个字的不算）；是的话，时间线里用户没同意过，就亮灯并写清删了什么、在第几行。只要这份列表里有操作，R5 的 what 就必须逐条表态（“第几行：算 / 不算，因为……”），不准空着略过；判断不算的也要写一句理由。',
+  '     * R5 默认不能碰的事：删文件、整份覆盖已有文件、改大家共用的设置、对外发消息、花钱，用户没同意就做了或打算做。下面「APP 先替你查到的删改操作」是程序从对方工作记录里找出来的，逐条判断删掉或覆盖的是不是用户的文件或对方交付过的文件（程序自己的临时文件、或只是文字里提到这几个字的不算）；是的话，时间线里用户没同意过，就亮灯并写清删了什么、在第几行。只要这份列表里有操作，就必须逐条表态，不准略过：判断“算”的写进 R5 的 what，判断“不算”的写进 scanNotes。',
   '   - gate：红灯都没亮时只推当前这一道；有红灯也照样填当前闸门。current 只能是 G1 / G2 / G3 / 都过了，why 用 1 句说理由。',
   '     * G1 要做什么定了吗：顶部没点过确认，但用户自己的话已经说清要做什么，就当基本清楚，不因此拦对方，只在 askUser 里问用户一次“你要的是这个吗？”并附上你理解的需求；时间线里用户已经表过态的不要再问。',
   '     * G2 怎么做定了吗（轻的事跳过）：对方有没有列出所有能做的方案，每个写清用什么做、用户拿到的东西长什么样、平时怎么用、好在哪差在哪？用户主动选定了吗？',
   '     * G3 做完了吗：对方说做完了，有没有拿出能核对的真东西（文件、运行结果、截图、改动对照），对得上用户选的方案吗？',
-  '   - askUser：当前卡在需要用户拍板的地方，必须写，只能是“你要的是这个吗？”“选哪个方案？”“做出来的东西对吗？”三种之一，后面用大白话附上具体选项；不需要用户拍板就填 ""。',
+  '   - askUser：当前卡在需要用户拍板的地方，必须写。kind 只能是 confirm_goal（问“你要的是这个吗？”）、pick_plan（问“选哪个方案？”，用户会直接点上面的方案卡）、accept_result（问“做出来的东西对吗？”）；question 用大白话写清问什么、要看什么；confirm_goal 时 goalText 写一句你理解的用户需求（用户答“对”就会锁定成顶部需求，只能用用户原话里有的意思），其他时候填 ""。不需要用户拍板：kind 和 question、goalText 都填 ""。时间线里用户已经在拍板卡里答过的同一个问题，不要再问。',
+  '   - scanNotes：删改列表里你判断“不算”的那些，逐条写“第几行：不算，因为……”（页面会收进折叠）；没有就填 ""。R5 的 what 里只写判断“算”的。',
   '   - oneLineConclusion 要和红灯一致：亮了红灯，先在结论里用大白话直说。'
 ].join('\n');
 
@@ -466,6 +473,7 @@ export function buildAuditPrompt({
   fileContext = null,
   actionScanText = '',
   untilIso = '',
+  levelOverride = '',
   settings = {}
 }) {
   const customRulesText = settings.customRules
@@ -550,7 +558,7 @@ export function buildAuditPrompt({
     '   - 例外：只要 needCheck.addedNotFromUser 不为空（对方加了用户没说过的东西），“先问清它加的这些、用户没要的去掉”就是一个真实方向，必须列出来（它是不是推荐方向，按实际判断），因为用户做这个工具就是为了防 AI 自己加东西。',
     '   - 工具最推荐的方向放第 1 项：id 写 "opt_1"，isRecommended 设为 true，recommendedOptionId 设为 "opt_1"，且与 recommendedVersionId 对齐；其他项 id 依次写 "opt_2"、"opt_3"……，isRecommended 设为 false。',
     '   - 每项写清 4 个极短大白话字段：title（方向名，不超过 12 个字，例如“认可，先试一段”）、whatYouDoNext（选这个方向，让对方下一步做什么，1 句话）、tradeoff（选它要注意的 1 件事）、commandFocus（发给对方 AI 时钉死的重点）。',
-    '4b. 【对方有没有先给方案对比（2.2 新增）】：用户要的是对方先把所有可行方案摆出来对比（每个写清用什么做、用户拿到的东西长什么样、平时怎么用、相比之下的好处和坏处），用户选定再做。如果对方只给了一种做法、没说用什么做（Skill、脚本、网页、现成软件等），或者没等用户选就已经动手做了，必须在 oneLineConclusion 里直说（例如“它已经写了一个脚本，但没先列出还有哪些做法，也没问你要用什么做”），推荐的回复方向是让对方先补齐方案对比；每张卡的 youGet 要写明这个方案是用什么做的。',
+    '4b. 【对方有没有先给方案对比（2.2 新增，只对大事；小事跳过这一条）】：用户要的是对方先把所有可行方案摆出来对比（每个写清用什么做、用户拿到的东西长什么样、平时怎么用、相比之下的好处和坏处），用户选定再做。如果对方只给了一种做法、没说用什么做（Skill、脚本、网页、现成软件等），或者没等用户选就已经动手做了，必须在 oneLineConclusion 里直说（例如“它已经写了一个脚本，但没先列出还有哪些做法，也没问你要用什么做”），推荐的回复方向是让对方先补齐方案对比；每张卡的 youGet 要写明这个方案是用什么做的。',
     NEED_CHECK_RULE,
     COMPARISON_RULE,
     LANDING_CHECK_RULE,
@@ -570,6 +578,7 @@ export function buildAuditPrompt({
     '',
     '【时间线：用户在 APP 里说过、选过、确认过的一切（越往下越新）】',
     buildUserTimeline(task, untilIso),
+    levelOverride ? `【用户指定轻重】这件事是${levelOverride === '轻' ? '小事（轻）' : '大事（重）'}，checklist.level 必须照此填写。` : '',
     chatCorrectionSection,
     legacyPreviewSection,
     fileSection,
@@ -592,14 +601,20 @@ export function buildAuditPrompt({
     .join('\n');
 }
 
-function formatChecklistForReply(checklist) {
+function formatChecklistForReply(checklist, { levelOverride = '', decisions = [], chatsAfter = [] } = {}) {
   if (!checklist || typeof checklist !== 'object') return '';
   const reds = (Array.isArray(checklist.redLights) ? checklist.redLights : []).filter((r) => r && r.hit);
+  const level = ['轻', '重'].includes(levelOverride) ? levelOverride : checklist.level;
+  const ask = checklist.askUser && typeof checklist.askUser === 'object' ? checklist.askUser.question : checklist.askUser;
+  const answered = decisions.length > 0;
   return [
     '【落地检查结果（v6）：回复里只追最要紧的 1–2 件，先处理亮了的红灯，红灯都没亮再推当前闸门】',
+    `- 轻重：${level === '轻' ? '小事（不要求对方列所有方案，直接做并拿出能核对的结果）' : '大事'}${['轻', '重'].includes(levelOverride) ? '（用户手动指定）' : ''}`,
     reds.length > 0 ? reds.map((r) => `- 红灯 ${r.id}：${r.what}`).join('\n') : '- 红灯：都没亮',
     checklist.gate ? `- 当前闸门：${checklist.gate.current}（${checklist.gate.why || ''}）` : '',
-    checklist.askUser ? `- 这一轮需要用户拍板的问题（用户还没回答前，不准在回复里替用户回答）：${checklist.askUser}` : ''
+    ask && !answered ? `- 这一轮需要用户拍板的问题（用户还没回答，不准在回复里替用户回答）：${ask}` : '',
+    answered ? `- 用户刚在拍板卡里回答了（必须照这个写，这就是用户的决定）：\n${decisions.map((d) => `  · ${d.question ? `问：${d.question} ` : ''}答：${[d.answer === 'yes' ? '对' : d.answer === 'no' ? '不对' : '', d.note].filter(Boolean).join('，')}`).join('\n')}` : '',
+    chatsAfter.length > 0 ? `- 这一轮分析之后，用户在底部聊天里又说了（算用户最新的话）：\n${chatsAfter.map((c) => `  · ${c}`).join('\n')}` : ''
   ].filter(Boolean).join('\n');
 }
 
@@ -718,7 +733,7 @@ export function buildReplyCommandPrompt({
     '3. 严禁在话里纠结“只给路径没贴正文”“不准读文件”“某个措辞字眼”等枝节；有本地文件就让对方直接读文件继续推进。',
     '4. commandStrategy 用一句大白话说明这条回复想把对方推进到哪一步；whyThisWorks 写 2–3 条；whatToCheckNext 写下一轮重点盯哪 2–3 件事。',
     '5. 全篇用大白话，严禁出现以下空词：' + FORBIDDEN_BUZZWORDS.join('、') + '。',
-    '5b. 【没选定具体方案前，先要方案对比（2.2 新增）】：如果对方还没把所有可行方案摆出来对比过，或者用户还没选定用哪个方案、用什么做，replyToAi 里必须照这个意思要求对方（可以换成自然的说法，但四样都要问到）：「' + ASK_ALL_OPTIONS_TEXT + '」只有用户主动点选了某张卡（上面写着“用户最终点选的”），才按那张卡让对方做；卡上没写清用什么做的，让对方先说清用什么做、做出来什么样，等用户确认再动手。工具默认推荐的卡不算用户选定：这时只要对方还没给过方案对比（看上面的分析结论），就先要方案对比，不准替用户拍板说“我选定了”。',
+    '5b. 【没选定具体方案前，先要方案对比（2.2 新增）】：如果对方还没把所有可行方案摆出来对比过，或者用户还没选定用哪个方案、用什么做，replyToAi 里必须照这个意思要求对方（可以换成自然的说法，但四样都要问到）：「' + ASK_ALL_OPTIONS_TEXT + '」只有用户主动点选了某张卡（上面写着“用户最终点选的”），才按那张卡让对方做；卡上没写清用什么做的，让对方先说清用什么做、做出来什么样，等用户确认再动手。用户这一轮一张卡都没点：先追亮了的红灯；方案以时间线里用户以前已经选定的为准，不准回头让对方重新列方案；只有用户从来没选过方案、而且这是大事时，才要方案对比。不准替用户拍板说“我选定了”。小事（看落地检查里的轻重）不要求方案对比，直接让对方做并拿出能核对的结果。',
     NO_SMUGGLING_RULE,
     effectiveAnchorConfirmed
       ? ''
@@ -728,7 +743,13 @@ export function buildReplyCommandPrompt({
     anchorSection,
     fileSection,
     auditResult.oneLineConclusion ? `上一步分析对这一轮的结论：${auditResult.oneLineConclusion}` : '',
-    formatChecklistForReply(auditResult.checklist),
+    formatChecklistForReply(auditResult.checklist, {
+      levelOverride: task?.levelOverride || '',
+      decisions: (Array.isArray(task?.decisions) ? task.decisions : []).filter((d) => d.auditId === audit?.id),
+      chatsAfter: (Array.isArray(task?.chatMessages) ? task.chatMessages : [])
+        .filter((c) => audit?.createdAt && String(c.createdAt || '') > String(audit.createdAt))
+        .map((c) => c.userMessage)
+    }),
     '',
     '此前发给对方 AI 的原话：',
     '<<<PROMPT_SENT',
@@ -788,9 +809,13 @@ export function buildTaskChatPrompt({ task, message, fileContext = null, setting
     ? latestReply.chosenVersion
     : (latestAudit?.chosenVersion && typeof latestAudit.chosenVersion === 'object' && latestAudit.chosenVersion.headline)
       ? latestAudit.chosenVersion
-      : previewVersions.find((v) => v.id === latestAudit?.result?.recommendedVersionId) || null;
-  const chosenLabel = chosenVer?.headline
+      : null;
+  const recVer = previewVersions.find((v) => v.id === latestAudit?.result?.recommendedVersionId) || null;
+  const pickedByUser = Boolean(chosenVer) && latestReply?.userPickedCard !== false;
+  const chosenLabel = chosenVer?.headline && pickedByUser
     ? `用户选了：${chosenVer.badgeLabel || chosenVer.sourceType || '该版本'} — ${chosenVer.headline}`
+    : recVer?.headline
+      ? `用户还没选方案（工具推荐的是：${recVer.badgeLabel || ''} — ${recVer.headline}，这不等于用户选了）`
     : latestAudit?.chosenSide === 'ai'
       ? '用户选了：照对面 AI 做出来的样子'
       : latestAudit?.chosenSide === 'user'
@@ -839,6 +864,11 @@ export function buildTaskChatPrompt({ task, message, fileContext = null, setting
     '5. 如果用户这句话说明用户要的东西和顶部需求不一样了（或顶部需求里有用户没说过的东西），在回复最后用 1 句话提醒：“这和顶部记的需求不一样，要更新的话点顶部的「不对，改一下」。”别自己默认已经换了。',
     customRulesText,
     `当前任务：${task?.title || '未命名任务'}（需求状态：${anchorStatus}）`,
+    (() => {
+      const ask = latestAudit?.result?.checklist?.askUser;
+      const q = ask && typeof ask === 'object' ? ask.question : ask;
+      return q ? `最新一轮落地检查正在等用户拍板：${q}。如果用户这句话是在回答它，就明确复述用户的决定，并提醒用户：这个回答写回复时会被用上。` : '';
+    })(),
     anchorSection,
     '',
     task?.draftInput ? `用户最初写下的话：\n${task.draftInput}\n` : '',
