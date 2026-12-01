@@ -178,6 +178,15 @@ function renderAnchor(task) {
   const confirmBar = el('anchor-confirm-bar');
   const confirmHint = el('anchor-confirm-hint');
   const editBtn = el('btn-edit-anchor');
+  const revertBtn = el('btn-revert-anchor');
+
+  if (revertBtn) {
+    if (task.previousAnchorSnapshot && typeof task.previousAnchorSnapshot === 'object') {
+      revertBtn.classList.remove('hidden');
+    } else {
+      revertBtn.classList.add('hidden');
+    }
+  }
 
   const anchor = task.anchor || {};
   const hasAnchorSummary = Boolean(
@@ -340,13 +349,24 @@ function normalizePreviewVersions(pr) {
       .filter((v) => v && typeof v === 'object')
       .map((v, idx) => ({
         id: String(v.id || `ver_${idx + 1}`),
-        sourceType: v.sourceType === 'ai' || v.sourceType === 'user' || v.sourceType === 'alternative'
+        sourceType: ['ai', 'user', 'alternative', 'reframe'].includes(v.sourceType)
           ? v.sourceType
           : 'alternative',
-        badgeLabel: String(v.badgeLabel || (v.sourceType === 'ai' ? 'AI 主推做法' : v.sourceType === 'user' ? '按你的需要' : `其他方案 ${idx + 1}`)),
+        badgeLabel: String(
+          v.badgeLabel ||
+            (v.sourceType === 'ai'
+              ? 'AI 主推做法'
+              : v.sourceType === 'user'
+                ? '按你的需要'
+                : v.sourceType === 'reframe'
+                  ? '跳出当前假设'
+                  : `其他方案 ${idx + 1}`)
+        ),
         headline: String(v.headline || ''),
         whatItLooksLike: String(v.whatItLooksLike || ''),
-        keyDifference: String(v.keyDifference || '')
+        keyDifference: String(v.keyDifference || ''),
+        proposedTitle: String(v.proposedTitle || ''),
+        proposedGoal: String(v.proposedGoal || '')
       }));
   }
   const legacy = [];
@@ -357,7 +377,9 @@ function normalizePreviewVersions(pr) {
       badgeLabel: '照对面 AI 建议做出来的样子',
       headline: String(pr.aiVersion.headline || ''),
       whatItLooksLike: String(pr.aiVersion.whatItLooksLike || ''),
-      keyDifference: String(pr.aiVersion.keyDifference || '')
+      keyDifference: String(pr.aiVersion.keyDifference || ''),
+      proposedTitle: '',
+      proposedGoal: ''
     });
   }
   if (pr.userVersion && typeof pr.userVersion === 'object') {
@@ -367,42 +389,77 @@ function normalizePreviewVersions(pr) {
       badgeLabel: '按你的需要做出来的样子',
       headline: String(pr.userVersion.headline || ''),
       whatItLooksLike: String(pr.userVersion.whatItLooksLike || ''),
-      keyDifference: String(pr.userVersion.keyDifference || '')
+      keyDifference: String(pr.userVersion.keyDifference || ''),
+      proposedTitle: '',
+      proposedGoal: ''
     });
   }
   return legacy;
 }
 
-function renderVersionCardsHtml(versions, selectedId, recommendedId = null) {
+function renderVersionCardsHtml(versions, selectedId, recommendedId = null, task = null) {
+  const curTitle = task?.title || '未命名任务';
+  const curGoal = task?.anchor?.realGoal || task?.draftInput || '还没定下来';
+
   return versions
     .map((v) => {
       const isSel = selectedId === v.id;
       const isRec = Boolean(recommendedId && recommendedId === v.id);
       const sideClass = v.sourceType === 'user'
         ? 'is-user-side'
-        : v.sourceType === 'alternative'
-          ? 'is-alt-side'
-          : '';
+        : v.sourceType === 'reframe'
+          ? 'is-reframe-side'
+          : v.sourceType === 'alternative'
+            ? 'is-alt-side'
+            : '';
       const kindClass = v.sourceType === 'user'
         ? 'kind-user'
-        : v.sourceType === 'alternative'
-          ? 'kind-alt'
-          : 'kind-ai';
-      const diffTitle = v.sourceType === 'user' ? '守住了什么：' : '关键区别：';
+        : v.sourceType === 'reframe'
+          ? 'kind-reframe'
+          : v.sourceType === 'alternative'
+            ? 'kind-alt'
+            : 'kind-ai';
+      const diffTitle = v.sourceType === 'user'
+        ? '守住了什么：'
+        : v.sourceType === 'reframe'
+          ? '跳出原因与代价：'
+          : '关键区别：';
       const recChip = isRec ? '<span class="version-rec-chip">工具首推</span>' : '';
-      return `
-        <button type="button" class="product-picture-card ${sideClass} ${isSel ? 'selected' : ''}" data-version-id="${escapeHtml(v.id)}" aria-pressed="${isSel ? 'true' : 'false'}">
-          <div class="product-card-top">
-            <span class="product-card-badges">
-              <span class="product-card-kind ${kindClass}">${escapeHtml(v.badgeLabel)}</span>
-              ${recChip}
-            </span>
-            <span class="product-card-pick">${isSel ? '✓ 已选' : '点选这版'}</span>
+      const nextTitle = v.proposedTitle || v.headline || curTitle;
+      const nextGoal = v.proposedGoal || v.whatItLooksLike || '';
+      const adoptBlock = v.sourceType === 'reframe' && nextGoal
+        ? `
+          <div class="reframe-adopt-row">
+            <button type="button" class="btn btn-ghost btn-sm btn-adopt-reframe" data-adopt-reframe-id="${escapeHtml(v.id)}">采用这版，更新顶部需求</button>
           </div>
-          <div class="product-card-headline">${escapeHtml(v.headline)}</div>
-          <div class="product-card-body">${escapeHtml(v.whatItLooksLike)}</div>
-          <div class="product-card-diff"><strong>${diffTitle}</strong>${escapeHtml(v.keyDifference)}</div>
-        </button>
+          <div class="reframe-confirm-box hidden" data-confirm-reframe-id="${escapeHtml(v.id)}">
+            <div class="reframe-confirm-title">确认要把顶部任务替换成这版吗？（支持随时一键撤回）</div>
+            <div class="reframe-diff-line"><strong>原顶部：</strong>${escapeHtml(curTitle)} — ${escapeHtml(curGoal)}</div>
+            <div class="reframe-diff-line is-new"><strong>替换为：</strong>${escapeHtml(nextTitle)} — ${escapeHtml(nextGoal)}</div>
+            <div class="reframe-confirm-actions">
+              <button type="button" class="btn btn-primary btn-sm btn-confirm-reframe" data-confirm-apply-id="${escapeHtml(v.id)}">确认替换顶部需求</button>
+              <button type="button" class="btn btn-ghost btn-sm btn-cancel-reframe" data-confirm-cancel-id="${escapeHtml(v.id)}">取消</button>
+            </div>
+          </div>
+        `
+        : '';
+
+      return `
+        <div class="product-card-shell">
+          <button type="button" class="product-picture-card ${sideClass} ${isSel ? 'selected' : ''}" data-version-id="${escapeHtml(v.id)}" aria-pressed="${isSel ? 'true' : 'false'}">
+            <div class="product-card-top">
+              <span class="product-card-badges">
+                <span class="product-card-kind ${kindClass}">${escapeHtml(v.badgeLabel)}</span>
+                ${recChip}
+              </span>
+              <span class="product-card-pick">${isSel ? '✓ 已选' : '点选这版'}</span>
+            </div>
+            <div class="product-card-headline">${escapeHtml(v.headline)}</div>
+            <div class="product-card-body">${escapeHtml(v.whatItLooksLike)}</div>
+            <div class="product-card-diff"><strong>${diffTitle}</strong>${escapeHtml(v.keyDifference)}</div>
+          </button>
+          ${adoptBlock}
+        </div>
       `;
     })
     .join('');
@@ -874,9 +931,17 @@ function renderLatestAuditResult(task) {
     </div>
   `);
 
+  if (typeof r.unconfirmedPremiseNote === 'string' && r.unconfirmedPremiseNote.trim()) {
+    parts.push(`
+      <div class="premise-note-banner">
+        <strong>待定前提提醒：</strong>${escapeHtml(r.unconfirmedPremiseNote.trim())}
+      </div>
+    `);
+  }
+
   // 2. 产品样子对比卡片（与首推同一步一次出齐，多版时可直接点换）
   if (versions.length > 0) {
-    const cardsHtml = renderVersionCardsHtml(versions, state.selectedPreviewVersionId, recommendedVer?.id || null);
+    const cardsHtml = renderVersionCardsHtml(versions, state.selectedPreviewVersionId, recommendedVer?.id || null, task);
     const gridClass = versions.length === 1 ? 'preview-compare-grid is-single' : 'preview-compare-grid';
     const cardsTitle = versions.length === 1
       ? '照目前回复做出来的产品样子（当前只有这 1 种方案）'
@@ -1025,6 +1090,58 @@ function renderLatestAuditResult(task) {
       }
       if (pillEl && picked) {
         pillEl.textContent = `当前定调：「${picked.badgeLabel}：${picked.headline}」`;
+      }
+    });
+  });
+
+  // 「跳出当前假设」独立更新顶部需求：先看对照再确认，绝不在点卡片看小样时悄悄改顶部
+  area.querySelectorAll('.btn-adopt-reframe').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.adoptReframeId;
+      const box = area.querySelector(`.reframe-confirm-box[data-confirm-reframe-id="${CSS.escape(id)}"]`);
+      if (box) box.classList.toggle('hidden');
+    });
+  });
+
+  area.querySelectorAll('.btn-cancel-reframe').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.confirmCancelId;
+      const box = area.querySelector(`.reframe-confirm-box[data-confirm-reframe-id="${CSS.escape(id)}"]`);
+      if (box) box.classList.add('hidden');
+    });
+  });
+
+  area.querySelectorAll('.btn-confirm-reframe').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.confirmApplyId;
+      const picked = versions.find((v) => v.id === id);
+      if (!picked) return;
+      const nextTitle = picked.proposedTitle || picked.headline || task.title;
+      const nextGoal = picked.proposedGoal || picked.whatItLooksLike || task.anchor?.realGoal || '';
+      if (!nextGoal) return;
+      try {
+        btn.disabled = true;
+        const { task: updated } = await api(`/api/tasks/${encodeURIComponent(task.id)}/confirm-anchor`, {
+          method: 'POST',
+          body: JSON.stringify({
+            title: nextTitle,
+            anchor: {
+              ...(task.anchor || {}),
+              realGoal: nextGoal
+            },
+            confirmed: true,
+            saveSnapshot: true
+          })
+        });
+        const idx = state.tasks.findIndex((t) => t.id === updated.id);
+        if (idx !== -1) state.tasks[idx] = updated;
+        renderTaskList();
+        renderWorkspace();
+        showToast('已用这版更新顶部需求（可随时撤回）');
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        btn.disabled = false;
       }
     });
   });
@@ -1515,6 +1632,24 @@ async function saveAnchorEditAndConfirm(e) {
   }
 }
 
+async function handleRevertAnchor() {
+  const task = getActiveTask();
+  if (!task) return;
+  try {
+    const { task: updated } = await api(`/api/tasks/${encodeURIComponent(task.id)}/revert-anchor`, {
+      method: 'POST',
+      body: '{}'
+    });
+    const idx = state.tasks.findIndex((t) => t.id === updated.id);
+    if (idx !== -1) state.tasks[idx] = updated;
+    renderTaskList();
+    renderWorkspace();
+    showToast('已撤回至上次需求');
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
 async function saveAnchorEditOnly() {
   const task = getActiveTask();
   if (!task) return;
@@ -1608,6 +1743,7 @@ function bindEvents() {
   });
 
   el('btn-edit-anchor').addEventListener('click', openAnchorEdit);
+  el('btn-revert-anchor')?.addEventListener('click', handleRevertAnchor);
   el('btn-cancel-anchor').addEventListener('click', () => {
     el('anchor-edit-form').classList.add('hidden');
     const task = getActiveTask();

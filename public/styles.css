@@ -1316,7 +1316,14 @@ textarea:focus, input:focus, select:focus {
   grid-template-columns: 1fr;
 }
 
+.product-card-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 .product-picture-card {
+  width: 100%;
   text-align: left;
   font-family: inherit;
   border: 1.5px solid #d9d1c2;
@@ -1338,6 +1345,11 @@ textarea:focus, input:focus, select:focus {
 .product-picture-card.is-alt-side {
   border-color: #d6c8ad;
   background: #fdfaf3;
+}
+
+.product-picture-card.is-reframe-side {
+  border-color: #b7c8eb;
+  background: #f4f7fd;
 }
 
 .product-picture-card:hover {
@@ -1406,6 +1418,64 @@ textarea:focus, input:focus, select:focus {
 .kind-alt {
   background: #e5d8bd;
   color: #5b451f;
+}
+
+.kind-reframe {
+  background: #224a96;
+  color: #ffffff;
+}
+
+.premise-note-banner {
+  margin-bottom: 10px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: #fff9e6;
+  border: 1px solid #ead18d;
+  color: #6b4c14;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.reframe-adopt-row {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.reframe-confirm-box {
+  border: 1px solid #b7c8eb;
+  background: #f8faff;
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12.5px;
+}
+
+.reframe-confirm-title {
+  font-weight: 700;
+  color: #1e3b7a;
+}
+
+.reframe-diff-line {
+  color: var(--text-sub);
+  line-height: 1.45;
+}
+
+.reframe-diff-line.is-new {
+  color: #183570;
+}
+
+.reframe-confirm-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.btn-revert-anchor {
+  border-color: #d8c29d;
+  color: #704e18;
+  background: #fffaf0;
 }
 
 .product-card-pick {

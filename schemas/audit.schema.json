@@ -12,12 +12,14 @@
           "id": { "type": "string" },
           "sourceType": {
             "type": "string",
-            "enum": ["ai", "user", "alternative"]
+            "enum": ["ai", "user", "alternative", "reframe"]
           },
           "badgeLabel": { "type": "string" },
           "headline": { "type": "string" },
           "whatItLooksLike": { "type": "string" },
-          "keyDifference": { "type": "string" }
+          "keyDifference": { "type": "string" },
+          "proposedTitle": { "type": "string" },
+          "proposedGoal": { "type": "string" }
         },
         "required": [
           "id",
@@ -25,12 +27,15 @@
           "badgeLabel",
           "headline",
           "whatItLooksLike",
-          "keyDifference"
+          "keyDifference",
+          "proposedTitle",
+          "proposedGoal"
         ],
         "additionalProperties": false
       }
     },
     "recommendedVersionId": { "type": "string" },
+    "unconfirmedPremiseNote": { "type": "string" },
     "verdict": {
       "type": "string",
       "enum": [
@@ -102,6 +107,7 @@
     "taskTitle",
     "productVersions",
     "recommendedVersionId",
+    "unconfirmedPremiseNote",
     "verdict",
     "verdictLabel",
     "oneLineConclusion",

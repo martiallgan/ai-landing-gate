@@ -127,7 +127,7 @@ function serveStaticFile(res, urlPath) {
  * 创建 HTTP 应用实例，支持注入 store、runner 与 healthCheck 方便测试。
  */
 export function createApp({
-  dataDir = path.join(PROJECT_ROOT, 'data'),
+  dataDir = process.env.DATA_DIR || path.join(PROJECT_ROOT, 'data'),
   store,
   runner,
   healthCheck
@@ -252,9 +252,24 @@ export function createApp({
       const updated = activeStore.confirmAnchor(taskId, {
         anchor: incomingAnchor,
         title: body.title,
-        confirmed
+        confirmed,
+        saveSnapshot: Boolean(body.saveSnapshot)
       });
       sendJson(res, 200, { task: updated });
+      return;
+    }
+
+    const revertMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/revert-anchor$/);
+    if (method === 'POST' && revertMatch) {
+      const taskId = decodeURIComponent(revertMatch[1]);
+      const resData = activeStore.revertAnchor(taskId);
+      if (resData.notFound) {
+        throw new HttpError(404, '找不到这条任务，请刷新或新建');
+      }
+      if (resData.noSnapshot) {
+        throw new HttpError(400, '当前没有可撤回的旧需求快照');
+      }
+      sendJson(res, 200, { task: resData.task });
       return;
     }
 
@@ -431,9 +446,10 @@ export function createApp({
       const chosenVersion = body.chosenVersion && typeof body.chosenVersion === 'object'
         ? body.chosenVersion
         : null;
-      const chosenSide = ['ai', 'user', 'alternative'].includes(body.chosenSide)
+      const allowedSideTypes = ['ai', 'user', 'alternative', 'reframe'];
+      const chosenSide = allowedSideTypes.includes(body.chosenSide)
         ? body.chosenSide
-        : (chosenVersion && ['ai', 'user', 'alternative'].includes(chosenVersion.sourceType)
+        : (chosenVersion && allowedSideTypes.includes(chosenVersion.sourceType)
             ? chosenVersion.sourceType
             : '');
       const productPreview = body.productPreview && typeof body.productPreview === 'object'
@@ -441,6 +457,9 @@ export function createApp({
         : (fallbackPreview?.result || null);
 
       const settings = activeStore.getSettings();
+      const recentChatInputs = Array.isArray(task.chatMessages)
+        ? task.chatMessages.slice(-4).map((m) => m.userMessage)
+        : [];
       const fileContext = loadLocalFileContext([
         promptSent,
         aiReply,
@@ -449,7 +468,8 @@ export function createApp({
         task.currentPrompt,
         task.anchor?.realGoal,
         task.anchor?.doneCriteria,
-        ...(task.anchor?.hardBoundaries || [])
+        ...(task.anchor?.hardBoundaries || []),
+        ...recentChatInputs
       ]);
 
       const prompt = buildAuditPrompt({

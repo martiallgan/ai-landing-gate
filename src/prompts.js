@@ -235,13 +235,24 @@ export function normalizePreviewVersions(previewResult) {
       .filter((item) => item && typeof item === 'object')
       .map((item, idx) => ({
         id: String(item.id || `ver_${idx + 1}`).trim() || `ver_${idx + 1}`,
-        sourceType: item.sourceType === 'ai' || item.sourceType === 'user' || item.sourceType === 'alternative'
+        sourceType: ['ai', 'user', 'alternative', 'reframe'].includes(item.sourceType)
           ? item.sourceType
           : 'alternative',
-        badgeLabel: String(item.badgeLabel || (item.sourceType === 'ai' ? 'AI 主推做法' : item.sourceType === 'user' ? '按你的需要' : `其他方案 ${idx + 1}`)).trim(),
+        badgeLabel: String(
+          item.badgeLabel ||
+            (item.sourceType === 'ai'
+              ? 'AI 主推做法'
+              : item.sourceType === 'user'
+                ? '按你的需要'
+                : item.sourceType === 'reframe'
+                  ? '跳出当前假设'
+                  : `其他方案 ${idx + 1}`)
+        ).trim(),
         headline: String(item.headline || '').trim(),
         whatItLooksLike: String(item.whatItLooksLike || '').trim(),
-        keyDifference: String(item.keyDifference || '').trim()
+        keyDifference: String(item.keyDifference || '').trim(),
+        proposedTitle: String(item.proposedTitle || '').trim(),
+        proposedGoal: String(item.proposedGoal || '').trim()
       }));
   }
   const legacy = [];
@@ -369,6 +380,21 @@ export function buildAuditPrompt({
       .join('\n');
   }
 
+  const recentChats = Array.isArray(task?.chatMessages) ? task.chatMessages.slice(-6) : [];
+  const chatCorrectionSection = recentChats.length > 0
+    ? [
+        '',
+        '【用户后续在底部聊天里的补充与纠偏（优先级高于最初未确认的旧说法）】：',
+        ...recentChats.map((turn, idx) => {
+          const replyPreview = String(turn.assistantReply || '').trim().slice(0, 140);
+          return `${idx + 1}. 用户说：${turn.userMessage}${replyPreview ? `\n   当时本工具回复摘要：${replyPreview}` : ''}`;
+        })
+      ].join('\n')
+    : '';
+  const anchorConfirmNote = task?.anchorConfirmed
+    ? '（已由用户明确拍板确认）'
+    : '（注意：当前顶部需求尚未经用户确认，只是待定假设；如果用户后面在底部聊天里改了方向，以最新纠偏为准）';
+
   return [
     '你是一个冷静、讲日常大白话、帮用户直接拍板的协作参谋。',
     PATH_AND_NO_NITPICK_RULE,
@@ -376,17 +402,26 @@ export function buildAuditPrompt({
     '',
     '当前是【一次出齐】：贴入对面 AI 回复后，一次同时给出「各版产品样子对比」和「你替用户直接拍板的唯一首推」，不让用户再费神先猜要不要改。',
     '',
-    '必须严格遵守的五条硬规则：',
+    '必须严格遵守的六条硬规则：',
     '1. 【taskTitle】：用 6–14 个日常汉字概括这件事叫什么。',
-    '2. 【productVersions（1–4 个产品样子，严格按实际情况输出，绝不硬凑也不另编新方案）】：',
-    '   - 如果对面 AI 给的做法已经完全贴合你的需要、核心内容没有实质区别、回复里也没提其他备选：只输出 1 个版本（badgeLabel 例如："一致做法" 或 "按你的需要"），不要硬拆出假分歧（不要只因为多了开头客套或结尾问句就硬拆成两版）。',
-    '   - 如果对面 AI 的主推做法和你的需要有实质分歧、且回复里没提别的备选：输出 2 个版本——1 个 sourceType 为 "ai"（「AI 主推做法」）+ 1 个 sourceType 为 "user"（「按你的需要」）。',
-    '   - 只有当对面 AI 的回复里自己明确给出了其他备选方向、折中办法或可选形态时，才按它原话里的备选再补 1–2 个 sourceType 为 "alternative" 的版本（总数最多 4 个）；严禁你自己在对面 AI 回复之外脑补、发明新的页面或产品方案。',
-    '   - 每个版本必填 6 个字段：id（如 "ver_ai"、"ver_user"、"ver_alt_1"、"ver_alt_2"）、sourceType（"ai"|"user"|"alternative"）、badgeLabel（4–10 字标签）、headline（不超过 18 字短标题）、whatItLooksLike（2–3 句日常大白话，说清打开第一眼看到什么、多出了什么、缺了什么或怎么操作）、keyDifference（1 句直说这版和别版最明显的 1 处区别；只有 1 个版本时写这版保住了你最在意的哪件事）。',
-    '3. 【recommendedVersionId & 现阶段情况说明（verdictLabel + oneLineConclusion）】：',
-    '   - recommendedVersionId 必须填 productVersions 里最符合用户真需求、最值得默认照着做的那 1 个版本的 id（例如 "ver_user"、"ver_alt_1" 或 "ver_ai"）。',
-    '   - verdictLabel：用 6–14 个日常汉字概括当前处于什么情况（例如 "方向对了，还差真实案例"、"交了成品，但没按你要的方式改"），严禁用四个字或八个字的半文言缩写（如“工具已交，教训待查”）。',
-    '   - oneLineConclusion：定位是「现阶段这件事到底是怎么回事」。不要在 oneLineConclusion 里直接写下一步动作命令（动作命令留给下面的 decisionOptions[0] 写），而是用 2–3 句大白话把目前情况讲清楚，让没看前面记录的人一眼读懂：① 对面 AI 这一轮实际上交出了什么、在说什么；② 对照你原本真正想要的东西，现在哪里已经对齐、哪里还没解决或卡在哪；③ 现在正要说明清楚或解决什么问题。',
+    '2. 【productVersions（1–4 个产品样子，先点明对方方案形式与前提，只在必要时才出 1 张跳出假设的新方案）】：',
+    '   - 在 ver_ai（AI 主推做法）的 whatItLooksLike 第一句，先用 1 句大白话点清“对方给的是什么方案形式，以及它默认假定你要做什么”。',
+    '   - 如果对面 AI 给的做法已经完全贴合你的最新需要、没有未拍板的前提死结、回复里也没提其他备选：只输出 1 个版本（badgeLabel 例如："一致做法" 或 "按你的需要"），不要硬拆出假分歧。',
+    '   - 如果对面 AI 的主推做法和你的最新需要有实质分歧、且回复里没提别的备选：输出 ver_ai（「AI 主推做法」）+ ver_user（「按你的需要」）。如果用户在底部聊天补充或纠正了方向，ver_user 必须按最新纠偏写，绝不能死抱开头旧话。',
+    '   - 如果对面 AI 的回复里明确给出了其他备选方向或折中办法，才按它原话里的备选补充 1–2 个 sourceType 为 "alternative" 的版本。',
+    '   - 【条件放开：最多 1 张 sourceType 为 "reframe"（id 写 "ver_reframe"，badgeLabel 写 "跳出当前假设"）卡片】',
+    '     * 满足以下两条之一时，**必须**在 productVersions 里额外增加这 1 张卡片（总数不超过 4 张，必要时可精简掉 1 条次要 alternative 给它留位）：',
+    '       ① 当前顶部需求尚未确认（anchorConfirmed 为 false），且用户最初说法与对面 AI 回复都在围绕同一个具体载体、模板或名词打转（例如都默认按“周报”或“回执单”来做），哪怕 ver_user 能修修补补，也必须额外给 1 张跳出该载体/假设的新做法卡片（帮用户看清“如果根本不局限在周报/原形态上，还有什么更贴合痛点的做法”）；',
+    '       ② 对面方案明显漏掉了用户明确说过的痛点，或漏掉了会改变下一步行动的关键风险，且只靠修补原方案仍治标不治本。',
+    '     * 防乱发散护栏：如果顶部需求**已由用户确认**且对面方案已经讲清、贴合最新需要（例如明确局部微调），严禁硬凑 reframe 卡片！禁止为了“以后扩展”引入更复杂的系统或增加用户的日常操作步骤。',
+    '     * 出 reframe 卡片时：whatItLooksLike 用 2–3 句大白话写清“依据你哪句话 + 跳出原前提后的新做法小样，打开能直接看到什么”；keyDifference 写清“原假设漏了什么 + 换这版的小代价”；proposedTitle 填建议替换的新标题（6–14 字）；proposedGoal 填建议替换的新核心需求（1 句大白话）。',
+    '   - 非 reframe 卡片的 proposedTitle 和 proposedGoal 一律填空字符串 ""。',
+    '   - 每个版本必填 8 个字段：id、sourceType（"ai"|"user"|"alternative"|"reframe"）、badgeLabel（4–10 字标签）、headline（不超过 18 字短标题）、whatItLooksLike、keyDifference、proposedTitle、proposedGoal。',
+    '3. 【unconfirmedPremiseNote（待定前提提醒） & recommendedVersionId & 现阶段情况说明】：',
+    '   - 如果顶部需求还没确认，或者目前说法里还藏着没拍板的前提（例如“要不要做成周报还没定”），unconfirmedPremiseNote 必须用 1 句大白话明确指出哪件事还没拍板；oneLineConclusion 和 decisionOptions[0] 绝不能把未确认的前提写成“你已经选好的事”。如果需求均已确认且没有未定前提，unconfirmedPremiseNote 填空字符串 ""。',
+    '   - recommendedVersionId 必须填 productVersions 里最符合用户真需求、最值得默认照着做的那 1 个版本的 id（可以选 "ver_reframe"、"ver_user"、"ver_alt_1" 或 "ver_ai"）。',
+    '   - verdictLabel：用 6–14 个日常汉字概括当前处于什么情况（例如 "方向对了，还差真实案例"、"都锁在旧前提里，建议跳出试小样"），严禁用四个字或八个字的半文言缩写。',
+    '   - oneLineConclusion：定位是「现阶段这件事到底是怎么回事」。不要在 oneLineConclusion 里直接写下一步动作命令（动作命令留给下面的 decisionOptions[0] 写），而是用 2–3 句大白话把目前情况讲清楚，让没看前面记录的人一眼读懂：① 对面 AI 这一轮实际上交出了什么形式的东西；② 对照你原本真正想要的东西和后期纠偏，现在哪里已经对齐、哪里卡在未定前提里；③ 现在正要说明清楚或解决什么问题。',
     '4. 【只给唯一 1 个首推方向（decisionOptions 仅 1 项）】：',
     '   - decisionOptions 数组**必须只有 1 项**（id 写 "opt_1"，isRecommended 设为 true，recommendedOptionId 设为 "opt_1"），且与 recommendedVersionId 对齐。',
     '   - 严禁再塞第二个备选让人犯选择困难！',
@@ -396,10 +431,11 @@ export function buildAuditPrompt({
     '   - 严禁出现以下空词：' + FORBIDDEN_BUZZWORDS.join('、') + '。',
     customRulesText,
     '用户写的大概想法：',
-    effectiveRoughGoal || '（未单独写，从他问过的话和回复里反推他真正想要什么）',
+    effectiveRoughGoal || '（未单独写，从他问过的话、后续聊天和回复里反推他真正想要什么）',
     '',
-    '用户已确认的需求基准（如有）：',
+    `用户当前顶部需求基准 ${anchorConfirmNote}：`,
     formatAnchorBlock(task?.anchor),
+    chatCorrectionSection,
     legacyPreviewSection,
     fileSection,
     `外部 AI 来源：${aiSource || '其他 AI'}`,
@@ -488,8 +524,11 @@ export function buildReplyCommandPrompt({
         '',
         '用户最终点选的产品样子（必须以此为准）：',
         `- 版本：${chosenVersion.badgeLabel || chosenVersion.sourceType || '已选版本'} — ${chosenVersion.headline}`,
+        chosenVersion.sourceType === 'reframe'
+          ? '- 特别注意：用户决定跳出原来的前提假设，改用这套新做法来落地真实需要，请直接按新方向指挥对方 AI，不再沿用旧前提。'
+          : '',
         chosenVersion.whatItLooksLike ? `- 做出来的样子：${chosenVersion.whatItLooksLike}` : '',
-        chosenVersion.keyDifference ? `- 关键区别：${chosenVersion.keyDifference}` : '',
+        chosenVersion.keyDifference ? `- 关键区别/代价：${chosenVersion.keyDifference}` : '',
         switchedFromRec
           ? '注意：用户没有选默认首推，而是改选了上面这版产品样子；请完全按用户最终选定的这版样子写 replyToAi，不要强行拉回默认首推。'
           : ''
@@ -578,7 +617,9 @@ export function buildTaskChatPrompt({ task, message, fileContext = null, setting
         ? '用户选了：按你的需要做出来的样子'
         : latestAudit?.chosenSide === 'alternative'
           ? '用户选了：其他备选方案做出来的样子'
-          : '';
+          : latestAudit?.chosenSide === 'reframe'
+            ? '用户选了：跳出当前假设的新做法'
+            : '';
 
   const auditSection = latestAudit
     ? [

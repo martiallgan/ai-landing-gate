@@ -224,8 +224,9 @@ export function createStore({ dataDir, codexDefaults = {} }) {
 
   /**
    * 显式确认或取消确认任务的三项需求（具体需求、成功标准、不可破约束）。
+   * saveSnapshot=true 时保留更新前快照，供用户随时一键撤回。
    */
-  function confirmAnchor(id, { anchor, title, confirmed = true } = {}) {
+  function confirmAnchor(id, { anchor, title, confirmed = true, saveSnapshot = false } = {}) {
     const tasks = loadTasks();
     const index = tasks.findIndex((item) => item.id === id);
     if (index === -1) return null;
@@ -245,9 +246,48 @@ export function createStore({ dataDir, codexDefaults = {} }) {
       updatedAt: timestamp
     };
 
+    if (saveSnapshot) {
+      next.previousAnchorSnapshot = {
+        title: current.title,
+        anchor: normalizeAnchor(current.anchor),
+        anchorConfirmed: Boolean(current.anchorConfirmed),
+        savedAt: timestamp
+      };
+    }
+
     tasks[index] = next;
     saveTasks(tasks);
     return next;
+  }
+
+  /**
+   * 将任务需求撤回至上一次快照状态。
+   */
+  function revertAnchor(id) {
+    const tasks = loadTasks();
+    const index = tasks.findIndex((item) => item.id === id);
+    if (index === -1) return { notFound: true, task: null };
+
+    const current = tasks[index];
+    const snapshot = current.previousAnchorSnapshot;
+    if (!snapshot || typeof snapshot !== 'object') {
+      return { noSnapshot: true, task: null };
+    }
+
+    const timestamp = nowIso();
+    const next = {
+      ...current,
+      title: typeof snapshot.title === 'string' && snapshot.title.trim() ? snapshot.title.trim() : current.title,
+      anchor: normalizeAnchor(snapshot.anchor),
+      anchorConfirmed: Boolean(snapshot.anchorConfirmed),
+      anchorConfirmedAt: snapshot.anchorConfirmed ? timestamp : null,
+      previousAnchorSnapshot: null,
+      updatedAt: timestamp
+    };
+
+    tasks[index] = next;
+    saveTasks(tasks);
+    return { task: next };
   }
 
   function deleteTask(id) {
@@ -657,6 +697,7 @@ export function createStore({ dataDir, codexDefaults = {} }) {
     createTask,
     updateTask,
     confirmAnchor,
+    revertAnchor,
     deleteTask,
     appendGateRound,
     savePreview,

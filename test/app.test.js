@@ -318,7 +318,9 @@ test('prompts 在未确认前分两步（先出猜测选项，再提出需求）
   assert.match(auditPrompt, /productVersions/);
   assert.match(auditPrompt, /1–4 个产品样子/);
   assert.match(auditPrompt, /只输出 1 个版本/);
-  assert.match(auditPrompt, /严禁你自己在对面 AI 回复之外脑补/);
+  assert.match(auditPrompt, /sourceType 为 "reframe"/);
+  assert.match(auditPrompt, /严禁硬凑 reframe 卡片/);
+  assert.match(auditPrompt, /unconfirmedPremiseNote/);
   assert.match(auditPrompt, /recommendedVersionId/);
   assert.match(auditPrompt, /现阶段这件事到底是怎么回事/);
   assert.match(auditPrompt, /不要在 oneLineConclusion 里直接写下一步动作命令/);
@@ -607,6 +609,7 @@ test('HTTP API v2.1：一步一次出齐多版产品样子（含默认首推） 
           data: {
             taskTitle: '周报先改哪一条',
             recommendedVersionId: 'ver_user',
+            unconfirmedPremiseNote: '要不要做成周报工具还没拍板。',
             productVersions: [
               {
                 id: 'ver_ai',
@@ -614,7 +617,9 @@ test('HTTP API v2.1：一步一次出齐多版产品样子（含默认首推） 
                 badgeLabel: 'AI 主推做法',
                 headline: '把风险收进折叠区',
                 whatItLooksLike: '打开只看一条先改建议，所有风险和原因都折叠在下面按钮里。',
-                keyDifference: '赶时间不展开就看不见换项风险'
+                keyDifference: '赶时间不展开就看不见换项风险',
+                proposedTitle: '',
+                proposedGoal: ''
               },
               {
                 id: 'ver_user',
@@ -622,7 +627,9 @@ test('HTTP API v2.1：一步一次出齐多版产品样子（含默认首推） 
                 badgeLabel: '按你的需要',
                 headline: '重要风险留在首改项旁边',
                 whatItLooksLike: '打开第一眼看到先改哪一条，旁边直接写明会换项的重要风险。',
-                keyDifference: '重要风险直接露在外面，不用再点开找'
+                keyDifference: '重要风险直接露在外面，不用再点开找',
+                proposedTitle: '',
+                proposedGoal: ''
               },
               {
                 id: 'ver_alt_1',
@@ -630,7 +637,9 @@ test('HTTP API v2.1：一步一次出齐多版产品样子（含默认首推） 
                 badgeLabel: '备选：高危常显+细节折叠',
                 headline: '高风险外露、其余折进抽屉',
                 whatItLooksLike: '开头摆出唯一首改项和 1 条会改变顺序的高危风险，其他背景与例子折叠进抽屉。',
-                keyDifference: '既保证首屏极简，又不会看漏换项警告'
+                keyDifference: '既保证首屏极简，又不会看漏换项警告',
+                proposedTitle: '',
+                proposedGoal: ''
               }
             ],
             verdict: 'mixed',
@@ -834,6 +843,7 @@ test('HTTP API v2.1：一步一次出齐多版产品样子（含默认首推） 
             data: {
               taskTitle: '完全一致的单方案测试',
               recommendedVersionId: 'ver_user',
+              unconfirmedPremiseNote: '',
               productVersions: [
                 {
                   id: 'ver_user',
@@ -841,7 +851,9 @@ test('HTTP API v2.1：一步一次出齐多版产品样子（含默认首推） 
                   badgeLabel: '一致做法',
                   headline: '按你要求只摆先改项与风险',
                   whatItLooksLike: '打开第一眼只看先改哪条和紧跟的重要风险，没有多余内容。',
-                  keyDifference: '对面 AI 已经按你的需要做，无需强拆两版'
+                  keyDifference: '对面 AI 已经按你的需要做，无需强拆两版',
+                  proposedTitle: '',
+                  proposedGoal: ''
                 }
               ],
               verdict: 'landing',
@@ -936,6 +948,163 @@ test('HTTP API v2.1：一步一次出齐多版产品样子（含默认首推） 
       : [];
     assert.equal(leftoverImgs.length, 0, '验证结束后临时截图文件应被自动清理');
   } finally {
+    if (server) {
+      await new Promise((resolve) => server.close(resolve));
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('跳出假设卡片(reframe)、底部纠偏注入与快照撤回机制', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-reframe-'));
+  const prevEnv = process.env.DATA_DIR;
+  process.env.DATA_DIR = tmpDir;
+  let server;
+  try {
+    const promptWithChat = buildAuditPrompt({
+      task: {
+        anchorConfirmed: false,
+        anchor: { realGoal: '改团队周报分析', doneCriteria: '', hardBoundaries: [] },
+        chatMessages: [
+          {
+            userMessage: '我其实不是要改周报，我要做的是整理 JSON 聊天记录的故事线工具',
+            assistantReply: '明白，改为故事线工具'
+          }
+        ]
+      },
+      aiReply: '我给你设计两套周报模板',
+      aiSource: 'ChatGPT'
+    });
+    assert.match(promptWithChat, /用户后续在底部聊天里的补充与纠偏/);
+    assert.match(promptWithChat, /整理 JSON 聊天记录的故事线工具/);
+    assert.match(promptWithChat, /当前顶部需求尚未经用户确认/);
+
+    const app = createApp({
+      runner: async ({ kind }) => {
+        if (kind === 'audit') {
+          return {
+            durationMs: 100,
+            data: {
+              taskTitle: '跳出周报看通用分析',
+              recommendedVersionId: 'ver_reframe',
+              unconfirmedPremiseNote: '要不要改“周报”还没拍板，这版先帮你跳出周报来看。',
+              productVersions: [
+                {
+                  id: 'ver_ai',
+                  sourceType: 'ai',
+                  badgeLabel: 'AI 主推做法',
+                  headline: '两版周报模板',
+                  whatItLooksLike: '对方给的是周报排版模板，默认假定你确实在改团队周报。',
+                  keyDifference: '锁死在周报里',
+                  proposedTitle: '',
+                  proposedGoal: ''
+                },
+                {
+                  id: 'ver_reframe',
+                  sourceType: 'reframe',
+                  badgeLabel: '跳出当前假设',
+                  headline: '通用分析开头先摆行动与风险',
+                  whatItLooksLike: '依据你说的“看完不知先做什么”，打开任意分析第一行先写先做哪件事，紧跟着写会停下来核实的风险。',
+                  keyDifference: '原周报假设覆盖不了其他分析；换这版先拿一篇实际材料试 3 行就能验证',
+                  proposedTitle: '通用分析首屏先看行动',
+                  proposedGoal: '让任意分析结果打开第一眼就知道先做什么，并标出会改变顺序的重要风险。'
+                }
+              ],
+              verdict: 'mixed',
+              verdictLabel: '别被周报框死，先看通用小样',
+              oneLineConclusion: '对方方案只围绕周报转，而你还没定要不要做周报；先试这版通用开头小样。',
+              recommendedOptionId: 'opt_1',
+              decisionOptions: [
+                {
+                  id: 'opt_1',
+                  title: '先拿一篇实际分析试跳出周报的小样',
+                  isRecommended: true,
+                  whatYouDoNext: '让它用你最近看过的一篇分析摆出新开头。',
+                  tradeoff: '只先验 3 行开头，不改周报模板。',
+                  commandFocus: '不要套周报模板，直接按真实分析改开头'
+                }
+              ],
+              keyIssues: [],
+              suggestionBreakdowns: [],
+              userBlindSpotNote: ''
+            }
+          };
+        }
+        return {
+          durationMs: 80,
+          data: {
+            commandStrategy: '按跳出周报的新方向要求重出小样',
+            replyToAi: '别再按周报模板做了。拿我最近看过的一篇普通分析，第一行写先做什么，第二行写会改变顺序的风险。',
+            whyThisWorks: ['跳出周报假设'],
+            whatToCheckNext: ['看是否不再强套周报']
+          }
+        };
+      },
+      healthCheck: async () => ({ ok: true, loggedIn: true })
+    });
+
+    await new Promise((resolve) => {
+      server = app.listen(0, '127.0.0.1', resolve);
+    });
+    const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+    const { task } = await fetch(`${baseUrl}/api/tasks`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: '周报先改哪一条' })
+    }).then((r) => r.json());
+
+    const auditData = await fetch(`${baseUrl}/api/tasks/${task.id}/audit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ aiReply: '给你两套周报模板' })
+    }).then((r) => r.json());
+    assert.equal(auditData.audit.result.productVersions[1].sourceType, 'reframe');
+    assert.equal(auditData.task.title, '周报先改哪一条', '仅看卡片不能自动改动顶部任务');
+
+    const reframeCard = auditData.audit.result.productVersions[1];
+    const replyRes = await fetch(`${baseUrl}/api/tasks/${task.id}/audits/${auditData.audit.id}/reply`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        selectedOptions: [auditData.audit.result.decisionOptions[0]],
+        chosenVersion: reframeCard
+      })
+    });
+    assert.equal(replyRes.status, 200);
+    const replyJson = await replyRes.json();
+    assert.equal(replyJson.reply.chosenVersion.sourceType, 'reframe');
+
+    const confirmRes = await fetch(`${baseUrl}/api/tasks/${task.id}/confirm-anchor`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: reframeCard.proposedTitle,
+        anchor: { realGoal: reframeCard.proposedGoal, doneCriteria: '', hardBoundaries: [] },
+        confirmed: true,
+        saveSnapshot: true
+      })
+    });
+    assert.equal(confirmRes.status, 200);
+    const confirmedJson = await confirmRes.json();
+    assert.equal(confirmedJson.task.title, '通用分析首屏先看行动');
+    assert.equal(confirmedJson.task.previousAnchorSnapshot.title, '周报先改哪一条');
+
+    const revertRes = await fetch(`${baseUrl}/api/tasks/${task.id}/revert-anchor`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+    assert.equal(revertRes.status, 200);
+    const revertedJson = await revertRes.json();
+    assert.equal(revertedJson.task.title, '周报先改哪一条');
+    assert.equal(revertedJson.task.previousAnchorSnapshot, null);
+  } finally {
+    if (prevEnv === undefined) {
+      delete process.env.DATA_DIR;
+    } else {
+      process.env.DATA_DIR = prevEnv;
+    }
     if (server) {
       await new Promise((resolve) => server.close(resolve));
     }
